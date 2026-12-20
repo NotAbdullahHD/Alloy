@@ -1,0 +1,99 @@
+'use strict';
+const dns = require('node:dns/promises');
+const net = require('node:net');
+const { Readable } = require('node:stream');
+
+const STRIP_RES = new Set([
+  'content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive',
+  'set-cookie', 'set-cookie2', // cookie jar arrives in a later stage
+  'content-security-policy', 'content-security-policy-report-only', 'x-frame-options',
+  'cross-origin-opener-policy', 'cross-origin-embedder-policy', 'cross-origin-resource-policy',
+  'strict-transport-security', 'public-key-pins',
+]);
+const STRIP_REQ = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'origin', 'referer', 'cookie']);
+const MAX_BODY = 50 * 1024 * 1024;
+
+function isPrivateIP(ip) {
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  }
+  if (net.isIPv6(ip)) {
+    const l = ip.toLowerCase();
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(l);
+    if (mapped) return isPrivateIP(mapped[1]);
+    return l === '::' || l === '::1' || l.startsWith('fc') || l.startsWith('fd') || /^fe[89ab]/.test(l);
+  }
+  return true; // unknown format: refuse
+}
+
+async function checkDestination(url, opts) {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('only http(s) is allowed');
+  if (opts.allowPrivate) return;
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const addrs = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true });
+  if (!addrs.length || addrs.some((a) => isPrivateIP(a.address))) throw new Error('destination is not allowed');
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > MAX_BODY) { reject(new Error('request body too large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function fail(res, message, code = 200) {
+  if (res.headersSent) return res.destroy();
+  res.writeHead(code, { 'x-alloy-error': encodeURIComponent(message), 'cache-control': 'no-store' });
+  res.end();
+}
+
+async function relay(req, res, opts) {
+  try {
+    if (req.method !== 'POST') return fail(res, 'relay expects POST', 405);
+    const target = new URL(decodeURIComponent(req.headers['x-alloy-url'] || ''));
+    const method = String(req.headers['x-alloy-method'] || 'GET').toUpperCase();
+    if (opts.filter && opts.filter(target, req) === false) return fail(res, 'blocked by filter');
+    await checkDestination(target, opts);
+
+    const inHeaders = JSON.parse(decodeURIComponent(req.headers['x-alloy-headers'] || '{}'));
+    const headers = {};
+    for (const [k, v] of Object.entries(inHeaders)) if (!STRIP_REQ.has(k.toLowerCase())) headers[k] = v;
+
+    const bodyBuf = await readBody(req);
+    const upstream = await fetch(target, {
+      method,
+      headers,
+      body: method === 'GET' || method === 'HEAD' || !bodyBuf.length ? undefined : bodyBuf,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(opts.timeout),
+    });
+
+    const pairs = [];
+    for (const [k, v] of upstream.headers) if (!STRIP_RES.has(k.toLowerCase())) pairs.push([k, v]);
+
+    res.writeHead(200, {
+      'x-alloy-status': String(upstream.status),
+      'x-alloy-status-text': encodeURIComponent(upstream.statusText || ''),
+      'x-alloy-headers': encodeURIComponent(JSON.stringify(pairs)),
+      'cache-control': 'no-store',
+    });
+    if (!upstream.body) return res.end();
+    const stream = Readable.fromWeb(upstream.body);
+    stream.on('error', () => res.destroy());
+    res.on('close', () => stream.destroy());
+    stream.pipe(res);
+  } catch (err) {
+    fail(res, err.name === 'TimeoutError' ? 'upstream timed out' : err.message);
+  }
+}
+
+module.exports = { relay, isPrivateIP };

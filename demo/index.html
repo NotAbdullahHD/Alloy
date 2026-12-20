@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alloy demo</title>
+<style>
+  :root { color-scheme: dark; --bg:#0d0d0f; --panel:#18181c; --accent:#c0c4cc; --line:#2a2a31; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: #eee; font: 15px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 8px; padding: 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  button, input { background: var(--bg); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: inherit; }
+  button { cursor: pointer; } button:hover { border-color: var(--accent); }
+  input { flex: 1; }
+  iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+  #status { padding: 4px 12px; font-size: 12px; color: #888; }
+</style>
+</head>
+<body>
+<header>
+  <button id="back">←</button><button id="fwd">→</button><button id="reload">⟳</button>
+  <input id="addr" placeholder="Search or enter a URL" autocomplete="off" spellcheck="false">
+  <button id="go">Go</button>
+</header>
+<div id="status">starting…</div>
+<iframe id="view"></iframe>
+<script src="/alloy/codec.js"></script>
+<script src="/alloy/client.js"></script>
+<script>
+  const alloy = new Alloy();
+  const view = alloy.frame(document.getElementById('view'));
+  const addr = document.getElementById('addr'), status = document.getElementById('status');
+  alloy.ready.then(() => status.textContent = 'ready', e => status.textContent = e.message);
+  const go = () => addr.value && view.go(addr.value);
+  document.getElementById('go').onclick = go;
+  addr.onkeydown = (e) => e.key === 'Enter' && go();
+  document.getElementById('back').onclick = () => view.back();
+  document.getElementById('fwd').onclick = () => view.forward();
+  document.getElementById('reload').onclick = () => view.reload();
+  document.getElementById('view').onload = () => { const u = view.url; if (u) addr.value = u; };
+</script>
+</body>
+</html>
