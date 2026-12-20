@@ -1,5 +1,5 @@
 /* Alloy service worker (stage 1) */
-importScripts('codec.js');
+importScripts('codec.js', 'html.js');
 
 const BASE = new URL('./', self.location).pathname; // e.g. "/alloy/"
 const RELAY = BASE + 'r';
@@ -92,5 +92,51 @@ async function viaRelay(req, target) {
     try { headersOut.append(k, v); } catch {}
   }
   const noBody = status === 204 || status === 205 || status === 304 || req.method === 'HEAD';
-  return new Response(noBody ? null : r.body, { status, statusText, headers: headersOut });
+  let out = noBody ? null : r.body;
+  const ct = (headersOut.get('content-type') || '').toLowerCase();
+  if (out && /^(?:text\/html|application\/xhtml\+xml)/.test(ct) && !/utf-?16|ucs-?2/.test(ct)) {
+    out = rewriteHtml(out, target);
+  }
+  return new Response(out, { status, statusText, headers: headersOut });
+}
+
+// bytes <-> latin1 string (1 char per byte), so untouched bytes survive exactly
+function toLatin1(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192));
+  return s;
+}
+function toBytes(s) {
+  const b = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+  return b;
+}
+
+function rewriteHtml(body, pageUrl) {
+  const rw = AlloyHtml.create({ pageUrl, rewrite: (abs) => AlloyCodec.encode(abs, BASE) });
+  const reader = body.getReader();
+  let first = true, passthrough = false;
+  return new ReadableStream({
+    async pull(ctrl) {
+      // keep reading until something is enqueued (or the stream ends)
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+          const tail = passthrough ? '' : rw.end();
+          if (tail) ctrl.enqueue(toBytes(tail));
+          ctrl.close();
+          return;
+        }
+        if (first) {
+          first = false;
+          // UTF-16 pages can't be scanned bytewise: leave them alone
+          if (value.length > 1 && ((value[0] === 0xff && value[1] === 0xfe) || (value[0] === 0xfe && value[1] === 0xff))) passthrough = true;
+        }
+        if (passthrough) { ctrl.enqueue(value); return; }
+        const out = rw.push(toLatin1(value));
+        if (out) { ctrl.enqueue(toBytes(out)); return; }
+      }
+    },
+    cancel(reason) { return reader.cancel(reason); },
+  });
 }

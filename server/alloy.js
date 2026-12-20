@@ -4,7 +4,7 @@ const path = require('node:path');
 const { relay } = require('./relay');
 
 const SRC = path.join(__dirname, '..', 'src');
-const ASSETS = { 'sw.js': 'sw.js', 'client.js': 'client.js', 'codec.js': 'codec.js' };
+const ASSETS = { 'sw.js': 'sw.js', 'client.js': 'client.js', 'codec.js': 'codec.js', 'html.js': 'html.js' };
 
 /**
  * alloy(options) -> { handle(req, res) }   (handle returns true if it answered)
