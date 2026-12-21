@@ -111,3 +111,40 @@ test('one-char-at-a-time and random chunking give the same output', () => {
     assert.equal(rw(DOC, chunks), whole);
   }
 });
+
+// ---- runtime injection ----
+const INJ = '<script src="/alloy/runtime.js"></script>';
+function rwi(html, chunks) {
+  const r = H.create({ ...ctx, inject: INJ });
+  let out = '';
+  for (const c of chunks || [html]) out += r.push(c);
+  return out + r.end();
+}
+
+test('injects right after the doctype', () => {
+  assert.equal(rwi('<!DOCTYPE html><html><head></head></html>'), '<!DOCTYPE html>' + INJ + '<html><head></head></html>');
+  assert.equal(rwi('<!-- c --><!doctype html>\n<html>'), '<!-- c --><!doctype html>' + INJ + '\n<html>');
+});
+
+test('injects before the first tag or text when there is no doctype', () => {
+  assert.equal(rwi('<html><body>x</body></html>'), INJ + '<html><body>x</body></html>');
+  assert.equal(rwi('  \n<p>hi</p>'), '  \n' + INJ + '<p>hi</p>');
+  assert.equal(rwi('plain text'), INJ + 'plain text');
+  assert.equal(rwi('\xef\xbb\xbf<!doctype html><p>'), '\xef\xbb\xbf<!doctype html>' + INJ + '<p>');
+});
+
+test('injects only once and not into empty documents', () => {
+  const out = rwi('<!doctype html><p>a</p><p>b</p>');
+  assert.equal(out.split(INJ).length, 2);
+  assert.equal(rwi('   '), '   ');
+  assert.equal(rwi('<!-- only a comment -->'), '<!-- only a comment -->');
+});
+
+test('injection does not depend on chunking', () => {
+  for (const doc of [DOC, DOC.replace('<!doctype html>', ''), '  \n x <b>y</b>']) {
+    const whole = rwi(doc);
+    assert.ok(whole.includes(INJ));
+    for (let i = 0; i <= doc.length; i++) assert.equal(rwi(doc, [doc.slice(0, i), doc.slice(i)]), whole, 'split ' + i);
+    assert.equal(rwi(doc, doc.split('')), whole);
+  }
+});

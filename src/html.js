@@ -12,6 +12,9 @@
  *
  * Only absolute (http://, https://) and protocol-relative (//) URLs change;
  * relative URLs already resolve inside the proxy by themselves.
+ *
+ * With ctx.inject set, that markup is inserted once: right after the doctype,
+ * or before the first start tag / first visible text if there is none.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -132,6 +135,7 @@
    */
   function create(ctx) {
     let buf = '';
+    let needInject = !!ctx.inject;
     let mode = 'text'; // 'text' | 'comment' | 'raw'
     let rawName = '';
 
@@ -163,8 +167,14 @@
 
         // text
         const lt = buf.indexOf('<', i);
-        if (lt < 0) { out.push(buf.slice(i)); i = buf.length; break; }
-        out.push(buf.slice(i, lt)); i = lt;
+        let text = buf.slice(i, lt < 0 ? buf.length : lt);
+        if (needInject) {
+          // inject at the first visible character, independent of chunk boundaries
+          const at = text.search(/[^\s\xef\xbb\xbf]/);
+          if (at >= 0) { out.push(text.slice(0, at), ctx.inject); text = text.slice(at); needInject = false; }
+        }
+        if (lt < 0) { out.push(text); i = buf.length; break; }
+        out.push(text); i = lt;
         const rest = buf.length - lt;
 
         // Hold back anything we can't classify yet (or flush it raw at the end).
@@ -186,13 +196,16 @@
         if (c1 === '!' || c1 === '?' || c1 === '/') {
           const gt = buf.indexOf('>', lt);
           if (gt < 0) { if (wait() === 'stop') break; continue; }
-          out.push(buf.slice(lt, gt + 1)); i = gt + 1;
+          const tok = buf.slice(lt, gt + 1);
+          out.push(tok); i = gt + 1;
+          if (needInject && /^<!doctype/i.test(tok)) { out.push(ctx.inject); needInject = false; }
           continue;
         }
 
         if (isAlpha(c1)) {
           const info = scanTag(buf, lt);
           if (!info) { if (wait() === 'stop') break; continue; }
+          if (needInject) { out.push(ctx.inject); needInject = false; }
           out.push(rewriteTag(buf.slice(lt, info.end), info, ctx, lt));
           i = info.end;
           if (RAW.has(info.name)) { mode = 'raw'; rawName = info.name; }

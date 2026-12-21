@@ -4,7 +4,14 @@ const path = require('node:path');
 const { relay } = require('./relay');
 
 const SRC = path.join(__dirname, '..', 'src');
-const ASSETS = { 'sw.js': 'sw.js', 'client.js': 'client.js', 'codec.js': 'codec.js', 'html.js': 'html.js' };
+const ASSETS = { 'sw.js': 'sw.js', 'client.js': 'client.js', 'codec.js': 'codec.js', 'html.js': 'html.js', 'cookies.js': 'cookies.js' };
+
+// runtime.js = codec + cookies + runtime in one closure, so the page gets no extra globals
+function buildRuntime() {
+  const rd = (f) => fs.readFileSync(path.join(SRC, f), 'utf8');
+  const umd = (src) => `(function(){var module={exports:{}};\n${src}\n;return module.exports;})()`;
+  return `(function(){var AlloyCodec=${umd(rd('codec.js'))};var AlloyCookies=${umd(rd('cookies.js'))};\n${rd('runtime.js')}\n})();`;
+}
 
 /**
  * alloy(options) -> { handle(req, res) }   (handle returns true if it answered)
@@ -23,6 +30,12 @@ function alloy(options = {}) {
     const rest = pathname.slice(base.length);
 
     if (rest === 'r') { relay(req, res, opts); return true; }
+
+    if (rest === 'runtime.js') {
+      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+      res.end(buildRuntime());
+      return true;
+    }
 
     if (ASSETS[rest]) {
       res.writeHead(200, {

@@ -5,12 +5,13 @@ const { Readable } = require('node:stream');
 
 const STRIP_RES = new Set([
   'content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive',
-  'set-cookie', 'set-cookie2', // cookie jar arrives in a later stage
+  'set-cookie', 'set-cookie2', // sent separately in x-alloy-cookies; the service worker owns the jar
   'content-security-policy', 'content-security-policy-report-only', 'x-frame-options',
   'cross-origin-opener-policy', 'cross-origin-embedder-policy', 'cross-origin-resource-policy',
   'strict-transport-security', 'public-key-pins',
 ]);
-const STRIP_REQ = new Set(['host', 'connection', 'content-length', 'transfer-encoding', 'origin', 'referer', 'cookie']);
+// cookie/origin/referer are chosen by the service worker (it owns the jar and knows the real page)
+const STRIP_REQ = new Set(['host', 'connection', 'content-length', 'transfer-encoding']);
 const MAX_BODY = 50 * 1024 * 1024;
 
 function isPrivateIP(ip) {
@@ -80,7 +81,9 @@ async function relay(req, res, opts) {
     const pairs = [];
     for (const [k, v] of upstream.headers) if (!STRIP_RES.has(k.toLowerCase())) pairs.push([k, v]);
 
+    const setCookies = typeof upstream.headers.getSetCookie === 'function' ? upstream.headers.getSetCookie() : [];
     res.writeHead(200, {
+      'x-alloy-cookies': encodeURIComponent(JSON.stringify(setCookies)),
       'x-alloy-status': String(upstream.status),
       'x-alloy-status-text': encodeURIComponent(upstream.statusText || ''),
       'x-alloy-headers': encodeURIComponent(JSON.stringify(pairs)),

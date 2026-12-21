@@ -7,6 +7,6 @@
   "engines": { "node": ">=18" },
   "scripts": {
     "demo": "node demo/server.js",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test --test-timeout=30000 \"test/*.test.js\""
   }
 }

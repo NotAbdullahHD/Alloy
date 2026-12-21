@@ -45,9 +45,9 @@ test('relay forwards status, headers, body; strips frame-blocking headers; keeps
     if (q.url === '/echo') {
       const chunks = [];
       q.on('data', (c) => chunks.push(c));
-      return q.on('end', () => s.end(JSON.stringify({ m: q.method, b: Buffer.concat(chunks).toString(), x: q.headers['x-test'] })));
+      return q.on('end', () => s.end(JSON.stringify({ m: q.method, b: Buffer.concat(chunks).toString(), x: q.headers['x-test'], c: q.headers.cookie, o: q.headers.origin, r: q.headers.referer })));
     }
-    s.writeHead(200, { 'content-type': 'text/html', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'none'", 'set-cookie': 'a=b', 'x-custom': 'yes' });
+    s.writeHead(200, { 'content-type': 'text/html', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'none'", 'set-cookie': ['a=b', 'c=d; HttpOnly'], 'x-custom': 'yes' });
     s.end('<h1>hi</h1>');
   });
   const dy = alloy({ allowPrivate: true });
@@ -60,13 +60,14 @@ test('relay forwards status, headers, body; strips frame-blocking headers; keeps
   const names = JSON.parse(decodeURIComponent(r.headers.get('x-alloy-headers'))).map(([k]) => k);
   assert.ok(names.includes('x-custom') && names.includes('content-type'));
   for (const bad of ['x-frame-options', 'content-security-policy', 'set-cookie']) assert.ok(!names.includes(bad), bad);
+  assert.deepEqual(JSON.parse(decodeURIComponent(r.headers.get('x-alloy-cookies'))), ['a=b', 'c=d; HttpOnly']);
 
   r = await viaRelay(pp, base + '/redir');
   assert.equal(r.headers.get('x-alloy-status'), '302');
   assert.ok(JSON.parse(decodeURIComponent(r.headers.get('x-alloy-headers'))).some(([k, v]) => k === 'location' && v === '/final'));
 
-  r = await viaRelay(pp, base + '/echo', { method: 'POST', headers: { 'x-test': '42' }, body: 'payload' });
-  assert.deepEqual(JSON.parse(await r.text()), { m: 'POST', b: 'payload', x: '42' });
+  r = await viaRelay(pp, base + '/echo', { method: 'POST', headers: { 'x-test': '42', cookie: 'a=1', origin: 'https://real.test', referer: 'https://real.test/p' }, body: 'payload' });
+  assert.deepEqual(JSON.parse(await r.text()), { m: 'POST', b: 'payload', x: '42', c: 'a=1', o: 'https://real.test', r: 'https://real.test/p' });
 
   up.close(); proxy.close();
 });
