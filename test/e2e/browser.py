@@ -47,19 +47,36 @@ site_a = site(9001, {
   '/echo-cookie': echo,
   '/ls': page(SHOW + "show(localStorage.getItem('k') || (localStorage.setItem('k','A'), 'set'))</script>"),
   '/rt': page(SHOW + "const R={url:document.URL,domain:document.domain,origin:window.origin,"
-              "globals:typeof AlloyCodec+typeof AlloyCookies,ts:history.pushState.toString().includes('native code'),"
+              "globals:typeof AlloyCodec+typeof AlloyCookies+typeof AlloyJs,hiddenApi:typeof $alloy+Object.keys(window).includes('$alloy'),ts:history.pushState.toString().includes('native code'),"
               "runtimeTag:document.querySelectorAll('script[src*=runtime]').length};"
               "addEventListener('message',e=>{R.selfOrigin=e.origin;show(JSON.stringify(R))});postMessage('self','*')</script>"),
   '/push': page(SHOW + "history.pushState({}, '', '/pushed?x=1'); show('pushed')</script>"),
-  '/pm': page(SHOW + "onmessage=e=>show(e.data)</script><iframe src='%s/child'></iframe>" % B),
-  '/dyn': page('<h1 id=t>dyn</h1><script>'
-       "document.body.insertAdjacentHTML('beforeend','<a id=dyn href=\"%s/\" target=\"_top\">dyn</a>');"
-       "const a=document.createElement('a');a.id='setter';a.textContent='setter';a.href='%s/';document.body.append(a);</script>" % (B, B)),
+  '/pm': page(SHOW + "onmessage=e=>show(e.origin+'|'+e.data)</script><iframe src='%s/child'></iframe>" % B),
+  '/jsloc': page(SHOW + "show(JSON.stringify([location.href,window.location.hostname,document.location.origin,top===window,window.top===window.self,parent===window,self.location.pathname]))</script>"),
+  '/ext': page('<h1 id=t>x</h1><script src="/ext.js"></script>'),
+  '/ext.js': (200, {'Content-Type': 'text/javascript'}, "document.getElementById('t').textContent='ext:'+location.href;"),
+  '/nav': page('<h1 id=t>nav</h1><button id=b1 onclick="location.href=\'%s/\'">1</button><button id=b2>2</button><button id=b3>3</button>'
+       "<script>document.getElementById('b2').onclick=()=>{top.location='%s/'};"
+       "document.getElementById('b3').onclick=()=>{window.location.assign('%s/')}</script>" % (B, B, B)),
+  '/bust': page("<h1 id=t>x</h1><script>if (top !== self) { top.location = '%s/' } document.getElementById('t').textContent='stayed'</script>" % B),
+  '/evalx': page(SHOW + "show([eval('location.href'), new Function('return location.href')(), (function(){var q=location.pathname; return eval('q')})()].join('|'));"
+                 "setTimeout(\"document.title=location.pathname\", 30)</script>"),
+  '/dynscript': page("<h1 id=t>x</h1><script>const s=document.createElement('script');"
+                     "s.textContent=\"document.getElementById('t').textContent='dyn:'+location.pathname\";document.body.append(s)</script>"),
+  '/pmx': page("<h1 id=t>wait</h1><iframe src='%s/pongchild'></iframe><script>onmessage=e=>{if(e.data==='ping'){"
+               "document.getElementById('t').textContent=e.origin+'|'+(e.source===document.querySelector('iframe').contentWindow);"
+               "e.source.postMessage('pong','%s')}}</script>" % (B, B)),
+  '/dyn': page('<h1 id=t>dyn</h1><script>' + """
+document.body.insertAdjacentHTML('beforeend', '<a id=dyn href="%(B)s/" target="_top">dyn</a>');
+const a = document.createElement('a'); a.id = 'setter'; a.textContent = 'setter'; a.href = '%(B)s/'; document.body.append(a);
+document.body.insertAdjacentHTML('beforeend', `<button id=ob onclick="location.href='%(B)s/'">ob</button>`);
+</script>""" % {'B': B}),
 })
 site_b = site(9002, {
   '/': lambda h, u: page('<h1 id=t>Hello from B</h1><a id=back href="%s/">back</a>' % A),
   '/echo-cookie': echo,
   '/ls': page(SHOW + "show(localStorage.getItem('k') || 'none')</script>"),
+  '/pongchild': page("<script>parent.postMessage('ping','%s');onmessage=e=>{document.title='got:'+e.data+'@'+e.origin}</script>" % A),
   '/child': page("<script>parent.postMessage('hi from child','%s')</script>" % A),
 })
 
@@ -135,13 +152,14 @@ try:
         check('document.domain is the real host', info['domain'], '127.0.0.1')
         check('window.origin is the real origin', info['origin'], A)
         check('MessageEvent.origin for same-window messages is the real origin', info['selfOrigin'], A)
-        check('no engine globals leak', info['globals'], 'undefinedundefined')
+        check('no engine globals leak', info['globals'], 'undefinedundefinedundefined')
+        check('$alloy exists but is not enumerable', info['hiddenApi'], 'objectfalse')
         check('patched functions look native', info['ts'], True)
         check('runtime script tag removed', info['runtimeTag'], 0)
         go(A + '/push', 'pushed')
         check('history.pushState maps to real URL', pg.evaluate('view.url'), A + '/pushed?x=1')
         go(A + '/pm', 'hi from child')
-        check('postMessage addressed to a real origin is delivered', txt(), 'hi from child')
+        check('postMessage: delivered, and event.origin is the real sender', txt(), B + '|hi from child')
 
         print('--- stage 3: dynamic navigation')
         go(A + '/dyn', 'dyn'); fr.locator('#dyn').click(); fr.locator('#t:has-text("from B")').wait_for(timeout=5000)
@@ -157,6 +175,26 @@ try:
         ev("window[Symbol.for('alloy.runtime')].location.assign('%s/')" % B)
         fr.locator('#t:has-text("from B")').wait_for(timeout=5000)
         check('fake Location.assign navigates inside the proxy', inproxy(), True)
+
+        print('--- stage 4: page JavaScript')
+        go(A + '/jsloc', 'http')
+        check('inline script sees real location/top/parent', json.loads(txt()), [A + '/jsloc', '127.0.0.1', A, True, True, True, '/jsloc'])
+        go(A + '/ext', 'ext:'); check('external script sees real location', txt(), 'ext:' + A + '/ext')
+        go(A + '/dynscript', 'dyn:'); check('script created at run time is rewritten', txt(), 'dyn:/dynscript')
+        go(A + '/evalx', '|'); time.sleep(0.3)
+        check('eval / new Function see real location', txt(), '|'.join([A + '/evalx', A + '/evalx', '/evalx']))
+        check('setTimeout(string) is rewritten', pg.frames[1].title(), '/evalx')
+        for btn, how in (('b1', 'inline onclick handler'), ('b2', 'top.location = ...'), ('b3', 'window.location.assign(...)')):
+            go(A + '/nav', 'nav'); fr.locator('#' + btn).click(); fr.locator('#t:has-text("from B")').wait_for(timeout=5000)
+            check(how + ' navigates inside the proxy', (inproxy(), pg.url, addr()), (True, 'http://localhost:8080/', B + '/'))
+        go(A + '/dyn', 'dyn'); fr.locator('#ob').click(); fr.locator('#t:has-text("from B")').wait_for(timeout=5000)
+        check('onclick in innerHTML markup is rewritten', (inproxy(), addr()), (True, B + '/'))
+        go(A + '/bust', 'stayed'); time.sleep(1)
+        check('frame-busting does nothing (page thinks it is top)', (pg.evaluate('view.url'), txt()), (A + '/bust', 'stayed'))
+        go(A + '/pmx', '|')
+        check('cross-frame postMessage: real sender origin and source', txt(), B + '|true')
+        time.sleep(0.5)
+        check('...and the reply reaches the child from the real parent', pg.frames[2].title(), 'got:pong@' + A)
         b.close()
 finally:
     srv.terminate(); site_a.shutdown(); site_b.shutdown()

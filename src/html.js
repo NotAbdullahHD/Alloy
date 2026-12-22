@@ -15,6 +15,10 @@
  *
  * With ctx.inject set, that markup is inserted once: right after the doctype,
  * or before the first start tag / first visible text if there is none.
+ *
+ * With ctx.js set (a string -> string JavaScript rewriter), inline <script>
+ * bodies, on* event-handler attributes and javascript: URLs are rewritten too,
+ * and integrity="" on script/link is disabled (the bytes no longer match).
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -48,6 +52,21 @@
   }
   const escapeAttr = (s) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+  // attribute text -> plain code text (only the entities that matter for code)
+  const decodeBasic = (v) => v.replace(/&(?:#(\d+);?|#x([0-9a-f]+);?|(amp|lt|gt|quot|apos);)/gi, (m, dec, hex, name) => {
+    if (name) return NAMED[name.toLowerCase()] || m;
+    const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+    return cp > 0 && cp < 128 ? String.fromCharCode(cp) : m;
+  });
+  const escapeCode = (v) => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+
+  function isJsType(attrs) {
+    const t = attrs.find((a) => a.aname === 'type');
+    if (!t || t.value === undefined) return true;
+    const v = t.value.trim().toLowerCase();
+    return v === '' || v === 'module' || /^(?:text|application)\/(?:x-)?(?:java|ecma)script$/.test(v);
+  }
+
   // Raw attribute text -> proxied URL text, or null when it should stay as is.
   function mapUrl(raw, ctx) {
     const v = decodeEntities(latin1ToText(raw)).trim();
@@ -75,7 +94,7 @@
       let q = p;
       while (q < len && isWs(s[q])) q++;
       if (q >= len) return null;
-      if (s[q] !== '=') { attrs.push({ aname }); p = q; continue; }
+      if (s[q] !== '=') { attrs.push({ aname, as }); p = q; continue; }
       q++;
       while (q < len && isWs(s[q])) q++;
       if (q >= len) return null;
@@ -83,13 +102,13 @@
       if (ch === '"' || ch === "'") {
         const close = s.indexOf(ch, q + 1);
         if (close < 0) return null;
-        attrs.push({ aname, value: s.slice(q + 1, close), qs: q, qe: close + 1 });
+        attrs.push({ aname, as, value: s.slice(q + 1, close), qs: q, qe: close + 1 });
         p = close + 1;
       } else {
         let r = q;
         while (r < len && !isWs(s[r]) && s[r] !== '>') r++;
         if (r >= len) return null;
-        attrs.push({ aname, value: s.slice(q, r), qs: q, qe: r });
+        attrs.push({ aname, as, value: s.slice(q, r), qs: q, qe: r });
         p = r;
       }
     }
@@ -101,7 +120,25 @@
     const edits = [];
 
     for (const a of attrs) {
+      if (ctx.js && (name === 'script' || name === 'link') && a.aname === 'integrity') {
+        edits.push([a.as, a.as + 9, 'data-alloy-integrity']);
+        continue;
+      }
       if (a.value === undefined) continue;
+      if (ctx.js && a.aname.length > 2 && a.aname.charCodeAt(0) === 111 && a.aname.charCodeAt(1) === 110) { // on*
+        const code = decodeBasic(a.value);
+        const r = ctx.js(code);
+        if (r !== code) edits.push([a.qs, a.qe, '"' + escapeCode(r) + '"']);
+        continue;
+      }
+      if (ctx.js && nav && nav.includes(a.aname)) {
+        const jm = /^(\s*javascript:)([\s\S]*)$/i.exec(decodeBasic(a.value));
+        if (jm) {
+          const r = ctx.js(jm[2]);
+          if (r !== jm[2]) edits.push([a.qs, a.qe, '"' + escapeCode(jm[1] + r) + '"']);
+          continue;
+        }
+      }
       if (nav && nav.includes(a.aname)) {
         const out = mapUrl(a.value, ctx);
         if (out !== null) edits.push([a.qs, a.qe, '"' + escapeAttr(out) + '"']);
@@ -138,6 +175,7 @@
     let needInject = !!ctx.inject;
     let mode = 'text'; // 'text' | 'comment' | 'raw'
     let rawName = '';
+    let rawJs = false; // inside an inline <script> whose body we rewrite
 
     function run(final) {
       const out = [];
@@ -157,6 +195,11 @@
           const re = new RegExp('</' + rawName + '(?=[\\s/>])', 'ig');
           re.lastIndex = i;
           const m = re.exec(buf);
+          if (rawJs) { // hold the whole body until it is complete, then rewrite it in one go
+            if (!m) { if (final) { out.push(ctx.js(buf.slice(i))); i = buf.length; } break; }
+            out.push(ctx.js(buf.slice(i, m.index))); i = m.index; mode = 'text';
+            continue;
+          }
           if (!m) {
             const upto = Math.max(i, buf.length - (final ? 0 : rawName.length + 3));
             out.push(buf.slice(i, upto)); i = upto; break;
@@ -208,7 +251,7 @@
           if (needInject) { out.push(ctx.inject); needInject = false; }
           out.push(rewriteTag(buf.slice(lt, info.end), info, ctx, lt));
           i = info.end;
-          if (RAW.has(info.name)) { mode = 'raw'; rawName = info.name; }
+          if (RAW.has(info.name)) { mode = 'raw'; rawName = info.name; rawJs = !!ctx.js && info.name === 'script' && isJsType(info.attrs); }
           continue;
         }
 

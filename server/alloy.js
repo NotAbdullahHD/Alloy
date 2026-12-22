@@ -4,13 +4,13 @@ const path = require('node:path');
 const { relay } = require('./relay');
 
 const SRC = path.join(__dirname, '..', 'src');
-const ASSETS = { 'sw.js': 'sw.js', 'client.js': 'client.js', 'codec.js': 'codec.js', 'html.js': 'html.js', 'cookies.js': 'cookies.js' };
+const ASSETS = { 'sw.js': 'sw.js', 'client.js': 'client.js', 'codec.js': 'codec.js', 'html.js': 'html.js', 'cookies.js': 'cookies.js', 'jsrw.js': 'jsrw.js' };
 
 // runtime.js = codec + cookies + runtime in one closure, so the page gets no extra globals
 function buildRuntime() {
   const rd = (f) => fs.readFileSync(path.join(SRC, f), 'utf8');
   const umd = (src) => `(function(){var module={exports:{}};\n${src}\n;return module.exports;})()`;
-  return `(function(){var AlloyCodec=${umd(rd('codec.js'))};var AlloyCookies=${umd(rd('cookies.js'))};\n${rd('runtime.js')}\n})();`;
+  return `(function(){var AlloyCodec=${umd(rd('codec.js'))};var AlloyCookies=${umd(rd('cookies.js'))};var AlloyJs=${umd(rd('jsrw.js'))};\n${rd('runtime.js')}\n})();`;
 }
 
 /**

@@ -1,7 +1,8 @@
 /*
- * Alloy client runtime (stage 3). Runs first inside every proxied document.
- * The server wraps this file so AlloyCodec and AlloyCookies are local variables
- * (nothing is added to the page's global scope).
+ * Alloy client runtime (stages 3-4). Runs first inside every proxied document.
+ * The server wraps this file so AlloyCodec, AlloyCookies and AlloyJs are local
+ * variables. The only thing added to the page's global scope is a hidden
+ * (non-enumerable) `$alloy`, which JavaScript rewritten by AlloyJs calls.
  *
  * What it can do without rewriting page JavaScript:
  *   - document.cookie backed by the service worker's jar (HttpOnly stays hidden)
@@ -11,10 +12,10 @@
  *   - postMessage target origins (delivery) and MessageEvent.origin for own-window messages
  *   - a fake Location object (for stage 4's JS rewriter to point `location` at)
  *
- * What it cannot do alone: `window.location` and `window.top` are unforgeable,
- * so page scripts still see the proxy's location until stage 4. Likewise a patched
- * `postMessage` runs in the receiving window's realm, so across frames the browser
- * reports the receiver as `event.source`; stage 4 will rewrite the call sites instead.
+ * Stage 4 (with the rewritten page JavaScript): `location`, `top`, `postMessage`
+ * call sites and `eval` go through `$alloy`, so scripts see the real site's
+ * location, believe they are top-level, and cross-frame postMessage reports the
+ * real sender (`event.source` / `event.origin`).
  */
 (function () {
   'use strict';
@@ -30,6 +31,7 @@
   script.remove();
 
   const nativeLocation = window.location;
+  const nativePM = window.postMessage;
   const nativeSetAttribute = Element.prototype.setAttribute;
   const realHref = () => AlloyCodec.decode(location.pathname + location.search + location.hash, base) || location.href;
   const realUrl = () => new URL(realHref());
@@ -86,6 +88,8 @@
   // Absolute / protocol-relative URL -> proxied URL. Everything else is returned as is.
   function mapUrlValue(v) {
     const s = String(v);
+    const js = /^(\s*javascript:)([\s\S]*)$/i.exec(s);
+    if (js) { const r = AlloyJs.rewrite(js[2]); return r === js[2] ? s : js[1] + r; }
     if (!/^\s*(?:https?:)?\/\//i.test(s)) return s;
     let u;
     try { u = new URL(s.trim(), realHref()); } catch (e) { return s; }
@@ -231,6 +235,7 @@
       const list = NAV_ATTRS[(this.localName || '').toUpperCase()];
       if (list && list.indexOf(n) >= 0) value = mapUrlValue(value);
       else if (n === 'target' && TARGETED.test(this.localName || '')) value = fixTarget(value);
+      else if (n.length > 2 && n.charCodeAt(0) === 111 && n.charCodeAt(1) === 110 && typeof value === 'string') value = AlloyJs.rewrite(value);
     }
     return orig.call(this, name, value);
   });
@@ -246,14 +251,21 @@
     }
     const t = el.getAttribute('target');
     if (t !== null && TARGETED.test(el.localName || '') && fixTarget(t) !== t) nativeSetAttribute.call(el, 'target', '_self');
+    for (const a of Array.prototype.slice.call(el.attributes)) {
+      if (a.name.length > 2 && a.name.charCodeAt(0) === 111 && a.name.charCodeAt(1) === 110) {
+        const r = AlloyJs.rewrite(a.value);
+        if (r !== a.value) nativeSetAttribute.call(el, a.name, r);
+      }
+    }
   }
-  const NAV_SELECTOR = 'a[href],area[href],form[action],iframe[src],frame[src],base[href],[formaction],[target]';
+  const HANDLERS = ['click', 'dblclick', 'load', 'error', 'submit', 'change', 'input', 'focus', 'blur', 'keydown', 'keyup', 'keypress', 'mousedown', 'mouseup', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'touchstart', 'touchend', 'scroll', 'resize', 'select', 'reset', 'contextmenu'];
+  const NAV_SELECTOR = 'a[href],area[href],form[action],iframe[src],frame[src],base[href],[formaction],[target],' + HANDLERS.map((h) => '[on' + h + ']').join(',');
   new MutationObserver((records) => {
     for (const r of records) {
       for (const n of r.addedNodes) {
         if (n.nodeType !== 1) continue;
         fixElement(n);
-        if (n.querySelectorAll) n.querySelectorAll(NAV_SELECTOR).forEach(fixElement);
+        if (n.firstElementChild) n.querySelectorAll(NAV_SELECTOR).forEach(fixElement);
       }
     }
   }).observe(document, { childList: true, subtree: true });
@@ -308,5 +320,105 @@
     [Symbol.toStringTag]: { value: 'Location' },
   });
 
-  hide(window, SYM, { location: fakeLocation, realHref, realOrigin, encode: (u) => AlloyCodec.encode(u, base), base });
+  // ---------- the $alloy API used by rewritten page JavaScript ----------
+
+  const parentDesc = findDesc(window, 'parent')[1];
+  const nativeParent = parentDesc && parentDesc.get;
+  const parentOf = (w) => (nativeParent ? nativeParent.call(w) : w.parent);
+  const hasRuntime = (w) => { try { return !!w[SYM]; } catch (e) { return false; } };
+
+  // The outermost window that is still a proxied page: pages believe that is the top.
+  function proxiedTop() {
+    let w = window;
+    for (let n = 0; n < 32; n++) {
+      let p;
+      try { p = parentOf(w); } catch (e) { break; }
+      if (!p || p === w || !hasRuntime(p)) break;
+      w = p;
+    }
+    return w;
+  }
+  wrapAccessor(window, 'parent', {
+    get(g) {
+      let p;
+      try { p = g.call(this); } catch (e) { return window; }
+      return p !== window && hasRuntime(p) ? p : window;
+    },
+  });
+
+  // X.location / X.top  ->  $alloy.ref(X).location / .top
+  function ref(x) {
+    if (x !== null && (typeof x === 'object' || typeof x === 'function')) {
+      try {
+        const a = x[SYM];
+        if (a) return a;
+        if (x.nodeType === 9) { const w = x.defaultView; const b = w && w[SYM]; if (b) return b; }
+      } catch (e) { /* cross-origin window: use it as is */ }
+    }
+    return x;
+  }
+
+  // X.postMessage(...) -> $alloy.pm(X, ...). Runs in the *caller's* realm, so the browser
+  // records the real sender as event.source.
+  function pm(target) {
+    const args = Array.prototype.slice.call(arguments, 1);
+    let isWin = false;
+    try { isWin = !!target && target.window === target; } catch (e) { /* not a window */ }
+    if (!isWin) return target.postMessage.apply(target, args);
+    const o = args[1];
+    if (typeof o === 'string' && o !== '*') args[1] = '*';
+    else if (o && typeof o === 'object' && typeof o.targetOrigin === 'string' && o.targetOrigin !== '*') args[1] = Object.assign({}, o, { targetOrigin: '*' });
+    return nativePM.apply(target, args);
+  }
+
+  const api = Object.create(null);
+  Object.defineProperties(api, {
+    location: { get: () => fakeLocation, set: (v) => navigate(v, false), enumerable: true, configurable: true },
+    top: { get: proxiedTop, set: () => {}, enumerable: true, configurable: true },
+    ref: { value: ref }, pm: { value: pm },
+    js: { value: (s) => (typeof s === 'string' ? AlloyJs.rewrite(s) : s) },
+    realHref: { value: realHref }, realOrigin: { value: realOrigin },
+    encode: { value: (u) => AlloyCodec.encode(u, base) }, base: { value: base },
+  });
+  hide(window, SYM, api);
+  hide(window, '$alloy', api);
+
+  // ---------- code created at run time ----------
+
+  const rewriteArg = (v) => (typeof v === 'string' ? AlloyJs.rewrite(v) : v);
+  for (const m of ['setTimeout', 'setInterval']) {
+    wrapMethod(window, m, (orig) => function () {
+      if (typeof arguments[0] === 'string') arguments[0] = AlloyJs.rewrite(arguments[0]);
+      return orig.apply(this, arguments);
+    });
+  }
+
+  const NativeFunction = window.Function;
+  const rewriteFnArgs = (args) => {
+    if (!args.length) return args;
+    const a = Array.prototype.slice.call(args);
+    a[a.length - 1] = AlloyJs.rewrite(String(a[a.length - 1]));
+    return a;
+  };
+  const FunctionProxy = new Proxy(NativeFunction, {
+    apply: (t, thisArg, args) => Reflect.apply(t, thisArg, rewriteFnArgs(args)),
+    construct: (t, args, nt) => Reflect.construct(t, rewriteFnArgs(args), nt === FunctionProxy ? t : nt),
+  });
+  Object.defineProperty(window, 'Function', { value: FunctionProxy, writable: true, configurable: true, enumerable: false });
+  Object.defineProperty(NativeFunction.prototype, 'constructor', { value: FunctionProxy, writable: true, configurable: true, enumerable: false });
+
+  // <script> elements filled in by script
+  const isJsScript = (el) => {
+    const t = (el.getAttribute('type') || '').trim().toLowerCase();
+    return !t || t === 'module' || /^(?:text|application)\/(?:x-)?(?:java|ecma)script$/.test(t);
+  };
+  wrapAccessor(HTMLScriptElement.prototype, 'text', { set(v, s) { s.call(this, isJsScript(this) ? rewriteArg(String(v)) : v); } });
+  wrapAccessor(Node.prototype, 'textContent', { set(v, s) { s.call(this, this instanceof HTMLScriptElement && isJsScript(this) ? rewriteArg(String(v)) : v); } });
+  // Chrome gives <script> its own textContent / innerText (Trusted Types), so hook those too
+  for (const prop of ['textContent', 'innerText']) {
+    if (Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, prop)) {
+      wrapAccessor(HTMLScriptElement.prototype, prop, { set(v, s) { s.call(this, isJsScript(this) ? rewriteArg(typeof v === 'string' ? v : String(v)) : v); } });
+    }
+  }
+  wrapAccessor(HTMLElement.prototype, 'innerText', { set(v, s) { s.call(this, this instanceof HTMLScriptElement && isJsScript(this) ? rewriteArg(String(v)) : v); } });
 })();

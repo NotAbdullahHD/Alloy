@@ -1,5 +1,5 @@
-/* Alloy service worker (stage 3) */
-importScripts('codec.js', 'html.js', 'cookies.js');
+/* Alloy service worker (stage 4) */
+importScripts('codec.js', 'html.js', 'cookies.js', 'jsrw.js');
 
 const BASE = new URL('./', self.location).pathname; // e.g. "/alloy/"
 const RELAY = BASE + 'r';
@@ -201,8 +201,26 @@ async function viaRelay(e, target, ctxHref) {
       inject = `<script src="${BASE}runtime.js" data-cfg="${encodeURIComponent(JSON.stringify(cfg))}"></script>`;
     }
     out = rewriteHtml(out, target, inject);
+  } else if (out && req.destination === 'script' && status >= 200 && status < 300 && status !== 204 && !/utf-?16|ucs-?2/.test(ct)) {
+    // Script files get rewritten, but only for windows: workers have no $alloy.
+    if (await isWindowClient(e)) out = await rewriteScript(out);
   }
   return new Response(out, { status, statusText, headers: headersOut });
+}
+
+async function isWindowClient(e) {
+  if (!e.clientId) return false;
+  const c = await Promise.race([self.clients.get(e.clientId), new Promise((r) => setTimeout(r, 300))]);
+  return !!c && c.type === 'window';
+}
+
+// Scripts are rewritten whole (the rewriter needs complete tokens); bytes pass through as latin1.
+async function rewriteScript(body) {
+  const bytes = new Uint8Array(await new Response(body).arrayBuffer());
+  if (bytes.length > 8 * 1024 * 1024) return bytes;
+  const src = toLatin1(bytes);
+  const res = AlloyJs.rewrite(src);
+  return res === src ? bytes : toBytes(res);
 }
 
 // bytes <-> latin1 string (1 char per byte), so untouched bytes survive exactly
@@ -218,7 +236,7 @@ function toBytes(s) {
 }
 
 function rewriteHtml(body, pageUrl, inject) {
-  const rw = AlloyHtml.create({ pageUrl, inject, rewrite: (abs) => AlloyCodec.encode(abs, BASE) });
+  const rw = AlloyHtml.create({ pageUrl, inject, js: AlloyJs.rewrite, rewrite: (abs) => AlloyCodec.encode(abs, BASE) });
   const reader = body.getReader();
   let first = true, passthrough = false;
   return new ReadableStream({

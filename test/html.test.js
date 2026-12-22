@@ -148,3 +148,50 @@ test('injection does not depend on chunking', () => {
     assert.equal(rwi(doc, doc.split('')), whole);
   }
 });
+
+// ---- JavaScript rewriting hooks ----
+const JS = (s) => s.replace(/location/g, 'LOC');
+function rwj(html, chunks) {
+  const r = H.create({ ...ctx, js: JS, inject: INJ });
+  let out = '';
+  for (const c of chunks || [html]) out += r.push(c);
+  return out + r.end();
+}
+
+test('inline scripts are rewritten, other script types are not', () => {
+  assert.equal(rwj('<script>a = location</script>'), INJ + '<script>a = LOC</script>');
+  assert.equal(rwj('<script type="module">a = location</script>'), INJ + '<script type="module">a = LOC</script>');
+  assert.equal(rwj('<script type="text/javascript">location</script>'), INJ + '<script type="text/javascript">LOC</script>');
+  assert.equal(rwj('<script type="application/json">{"location":1}</script>'), INJ + '<script type="application/json">{"location":1}</script>');
+  assert.equal(rwj('<script type="importmap">{"location":1}</script>'), INJ + '<script type="importmap">{"location":1}</script>');
+  assert.equal(rwj('<script src="/a.js"></script>'), INJ + '<script src="/a.js"></script>');
+  assert.equal(rwj('<style>location{}</style>'), INJ + '<style>location{}</style>');
+});
+
+test('scripts split across chunks are rewritten whole', () => {
+  const out = rwj('<script>var l = lo', ['<script>var l = lo', 'cation; </scr', 'ipt><p>x</p>']);
+  assert.equal(out, INJ + '<script>var l = LOC; </script><p>x</p>');
+  assert.equal(rwj('<script>location'), INJ + '<script>LOC'); // unterminated: still rewritten at the end
+});
+
+test('on* handlers and javascript: URLs', () => {
+  assert.equal(rwj('<button onclick="go(location)">'), INJ + '<button onclick="go(LOC)">');
+  assert.equal(rwj('<a onClick=\'x("location")\'>'), INJ + '<a onClick="x(&quot;LOC&quot;)">');
+  assert.equal(rwj('<a href="javascript:location.href=1&amp;2">'), INJ + '<a href="javascript:LOC.href=1&amp;2">');
+  const same = '<button onclick="nothing()" class="location">';
+  assert.equal(rwj(same), INJ + same); // unchanged handlers keep their bytes
+});
+
+test('integrity is neutralised so rewritten scripts still load', () => {
+  assert.equal(rwj('<script src="a.js" integrity="sha384-x" crossorigin></script>'), INJ + '<script src="a.js" data-alloy-integrity="sha384-x" crossorigin></script>');
+  assert.equal(rwj('<link rel=stylesheet href=a.css integrity=sha256-y>'), INJ + '<link rel=stylesheet href=a.css data-alloy-integrity=sha256-y>');
+});
+
+test('chunking never changes the result with JS rewriting on', () => {
+  const doc = '<!doctype html><script>if (location) { top = 1 }</script><button onclick=\'location="x"\'>b</button>' +
+    '<script type="application/json">{"location":1}</script><a href="javascript:location.reload()">r</a><p>location</p>';
+  const whole = rwj(doc);
+  assert.ok(whole.includes('LOC') && !whole.includes('<p>LOC'));
+  for (let i = 0; i <= doc.length; i++) assert.equal(rwj(doc, [doc.slice(0, i), doc.slice(i)]), whole, 'split ' + i);
+  assert.equal(rwj(doc, doc.split('')), whole);
+});
