@@ -11,6 +11,7 @@ npm install         # only needed for the tests (ws)
 npm run demo        # http://localhost:8080
 npm test            # codec, cookie jar, relay, WebSocket, HTTP cache, HTML and JavaScript rewriter unit tests
 python3 test/e2e/browser.py   # real-browser test (pip install playwright; playwright install chromium)
+python3 test/e2e/compat.py    # stage 6: real sites, direct vs proxied; report in compat-report/report.md
 ```
 
 Use `ALLOY_ALLOW_PRIVATE=1 npm run demo` to let it reach localhost/LAN (off by default so the relay can't be pointed at your internal network).
