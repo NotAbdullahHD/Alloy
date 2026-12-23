@@ -1,14 +1,15 @@
 # Alloy
 
-A service-worker web proxy engine. **Early alpha (stage 4).**
+A service-worker web proxy engine. **Early alpha (stage 5).**
 
 Proxied pages live at `/alloy/~/https:example.com/real/path?real=query#frag`. Only the origin is folded into the path, so relative URLs, `..`, GET forms and fragments resolve in the browser itself with no rewriting. The service worker maps same-origin requests from a proxied page (like `/logo.png`) back to the page's real origin.
 
 ## Run the demo
 
 ```
+npm install         # only needed for the tests (ws)
 npm run demo        # http://localhost:8080
-npm test            # codec, cookie jar, relay, HTML and JavaScript rewriter unit tests
+npm test            # codec, cookie jar, relay, WebSocket, HTTP cache, HTML and JavaScript rewriter unit tests
 python3 test/e2e/browser.py   # real-browser test (pip install playwright; playwright install chromium)
 ```
 
@@ -20,7 +21,9 @@ Use `ALLOY_ALLOW_PRIVATE=1 npm run demo` to let it reach localhost/LAN (off by d
 // server
 const { alloy } = require('./server/alloy');
 const dy = alloy({ filter: (url, req) => true });
-http.createServer((req, res) => dy.handle(req, res) || app(req, res)).listen(8080);
+const server = http.createServer((req, res) => dy.handle(req, res) || app(req, res));
+server.on('upgrade', (req, socket, head) => dy.upgrade(req, socket, head) || socket.destroy()); // WebSockets
+server.listen(8080);
 ```
 ```html
 <script src="/alloy/codec.js"></script><script src="/alloy/client.js"></script>
@@ -60,22 +63,29 @@ http.createServer((req, res) => dy.handle(req, res) || app(req, res)).listen(808
 
 It is applied to script files (in the service worker, windows only; workers have no `$alloy`), inline `<script>` bodies, `on*` handler attributes, `javascript:` URLs, and at run time to `eval`, `new Function`, `setTimeout("...")`, scripts built with `textContent`/`text`, and markup inserted with `innerHTML`. Names the script declares itself (`var top`, a parameter called `location`, ...) are left alone. If a script cannot be tokenized safely (unbalanced brackets, odd syntax) it is returned untouched. `integrity=` is disabled on script/link tags since the bytes change. Throughput is about 4 MB/s.
 
-## Status / known gaps (stage 4)
+**WebSockets (`server/ws.js`, runtime).** Browsers cannot set headers on a WebSocket and service workers never see them, so the patched `WebSocket` picks a random ticket id, opens `/alloy/ws?t=<id>` at once, and the service worker registers that id with the server in parallel, carrying the real cookies (HttpOnly included) and `Origin`. The server holds the upgrade until the ticket arrives, performs the handshake with the real server itself, and then pipes bytes both ways (no frame parsing, no extensions, subprotocols and close codes pass through). Tickets are single use and expire; destinations go through the same private-address check as the relay. `ws.url` reports the real URL.
 
-- The rewriter is token-level, not a full parser. It misses `window['location']` and `window["lo"+"cation"]`, `const { location } = window`, indirect eval `(0, eval)(code)`, and code in `with` blocks. Scripts that declare a variable named `location` or `top` anywhere are skipped for that name.
+**HTTP cache (`src/httpcache.js`, `src/sw.js`).** Responses are stored in the Cache API and served like a browser's private cache: `max-age`, `Expires`, heuristic freshness from `Last-Modified`, `ETag`/`Last-Modified` revalidation (304s are answered from the stored body), `no-store`, `no-cache`, `immutable`, `Vary`, and the request's `cache:` mode (`reload`, `no-cache`, `force-cache`). Only 200 GET responses are kept; requests with `Authorization` or `Range`, and audio/video, bypass the cache. The raw upstream response is what gets cached, so HTML is still rewritten and given a fresh runtime/cookie snapshot on every load.
+
+**Streaming.** Responses are never buffered by the relay or the service worker (except scripts, which need whole tokens), so server-sent events, long polling and large downloads stream through.
+
+## Status / known gaps (stage 5)
+
+- The relay is a server in the middle: it sees the traffic and sites see its IP and TLS fingerprint. A mode where the browser does the TLS (Wisp + epoxy) is not built.
+- WebSocket: no `permessage-deflate`, and `new WebSocket()` inside Web Workers is not patched. `MessageEvent.origin` on socket messages is the proxy's.
+- HTTP cache: one entry per URL (a different `Vary` value replaces it), no `stale-while-revalidate`, no partial content, 200 responses only.
+- The JavaScript rewriter is token-level, not a full parser. It misses `window['location']`, `const { location } = window`, indirect eval `(0, eval)(code)` and `with` blocks; a script that declares its own `location`/`top` variable is skipped for that name.
 - Web Workers are not rewritten (they have no `$alloy`), so code inside a worker still sees the proxy's `location`.
-- `document.write` with script content, `srcdoc`, and `about:blank` iframes are not rewritten and don't get the runtime. Scripts built by appending text nodes are not caught.
-- `a.href` and friends still return proxied URLs when read (setters are mapped, getters are not).
+- `document.write` with script content, `srcdoc` and `about:blank` iframes are not rewritten and don't get the runtime. `a.href` and friends still return proxied URLs when read.
 - Cookies: no public-suffix list (single-label domains are refused instead), `SameSite` is stored but not enforced, no third-party partitioning. Storage events, IndexedDB and Cache API are not partitioned yet.
-- No WebSocket support and no `Cache-Control` passthrough.
 - Scripts over 8 MB and UTF-16 pages are passed through unrewritten.
-- DNS check for private addresses is done before the fetch (rebinding is not fully closed).
+- DNS check for private addresses in the HTTP relay is done before the fetch (rebinding is not fully closed there; the WebSocket path connects to the validated address).
 
 ## Roadmap
 
 1. ~~Stage 1: service worker, codec, relay, demo, tests~~
 2. ~~Stage 2: streaming HTML rewriting for navigation targets~~
-3. ~~Stage 3: cookie jar, headers, client runtime (storage, document identity, history, postMessage delivery)~~
-4. ~~Stage 4: JavaScript rewriter (`location`, `top`, `postMessage` call sites, `eval`)~~
-5. Stage 5: Wisp/epoxy transport, WebSockets, HTTP cache passthrough
+3. ~~Stage 3: cookie jar, headers, client runtime~~
+4. ~~Stage 4: JavaScript rewriter (`location`, `top`, `postMessage`, `eval`)~~
+5. ~~Stage 5: WebSockets, HTTP cache, streaming~~ (browser-side TLS via Wisp/epoxy still open)
 6. Stage 6: site-compatibility suite (real-world sites; this is where the gaps above get prioritised)

@@ -10,6 +10,7 @@
  *   - document.URL / documentURI / baseURI / referrer / domain, window.origin
  *   - history.pushState / replaceState, window.open, DOM navigation setters
  *   - postMessage target origins (delivery) and MessageEvent.origin for own-window messages
+ *   - WebSocket through the server's pass-through (cookies and Origin included)
  *   - a fake Location object (for stage 4's JS rewriter to point `location` at)
  *
  * Stage 4 (with the rewritten page JavaScript): `location`, `top`, `postMessage`
@@ -382,6 +383,38 @@
   });
   hide(window, SYM, api);
   hide(window, '$alloy', api);
+
+  // ---------- WebSocket ----------
+
+  // The service worker never sees WebSockets and the API cannot set headers, so the real
+  // cookies/Origin travel in a one-time ticket the service worker registers with the server
+  // while the connection is already being opened (the server waits for it).
+  const NativeWebSocket = window.WebSocket;
+  if (NativeWebSocket) {
+    const wsUrls = new WeakMap();
+    const toWsUrl = (url) => {
+      let u;
+      try { u = new URL(String(url), realHref()); } catch (e) { return null; }
+      if (u.protocol === 'http:') u.protocol = 'ws:'; else if (u.protocol === 'https:') u.protocol = 'wss:';
+      return (u.protocol === 'ws:' || u.protocol === 'wss:') && !u.hash ? u.href : null;
+    };
+    const newId = () => { const b = new Uint8Array(16); crypto.getRandomValues(b); return Array.prototype.map.call(b, (x) => (x < 16 ? '0' : '') + x.toString(16)).join(''); };
+    class AlloyWebSocket extends NativeWebSocket {
+      constructor(url, protocols) {
+        const real = toWsUrl(url);
+        if (real === null) { super(url, protocols); return; } // the browser raises its own error
+        const id = newId();
+        super((location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + base + 'ws?t=' + id, protocols);
+        wsUrls.set(this, real);
+        // the server holds the upgrade until the service worker has registered this id
+        fetch(base + 'wsticket?id=' + id + '&u=' + encodeURIComponent(real) + '&o=' + encodeURIComponent(realOrigin()), { cache: 'no-store' }).catch(() => {});
+      }
+    }
+    wrapAccessor(NativeWebSocket.prototype, 'url', { get(g) { const v = wsUrls.get(this); return v !== undefined ? v : g.call(this); } });
+    Object.defineProperty(AlloyWebSocket, 'name', { value: 'WebSocket', configurable: true });
+    fakeSource.set(AlloyWebSocket, nativeToString.call(NativeWebSocket));
+    Object.defineProperty(window, 'WebSocket', { value: AlloyWebSocket, writable: true, configurable: true, enumerable: false });
+  }
 
   // ---------- code created at run time ----------
 

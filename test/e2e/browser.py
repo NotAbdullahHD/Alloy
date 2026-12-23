@@ -1,5 +1,6 @@
 """Real-browser end-to-end test for Alloy (pip install playwright && playwright install chromium)."""
 import json, os, subprocess, threading, time, http.server, socketserver
+from collections import defaultdict
 from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import sync_playwright
 
@@ -21,6 +22,12 @@ def site(port, routes):
             if callable(r): r = r(self, u)
             if r is None: self.send_response(404); self.end_headers(); return
             status, headers, body = r
+            if status == 'stream':
+                self.send_response(200)
+                for k, v in headers.items(): self.send_header(k, v)
+                self.end_headers()
+                for chunk in body: self.wfile.write(chunk); self.wfile.flush()
+                return
             self.send_response(status)
             for k, v in headers.items():
                 for x in (v if isinstance(v, list) else [v]): self.send_header(k, x)
@@ -29,6 +36,31 @@ def site(port, routes):
         do_GET = do_POST = serve
     class S(socketserver.ThreadingTCPServer): allow_reuse_address = True; daemon_threads = True
     s = S(('127.0.0.1', port), H); threading.Thread(target=s.serve_forever, daemon=True).start(); return s
+
+hits = defaultdict(int)
+def counted(name, headers, body='ok'):
+    def route(h, u):
+        hits[name] += 1
+        return (200, dict({'Content-Type': 'text/plain'}, **headers), body)
+    return route
+def etag_route(h, u):
+    hits['etag'] += 1
+    if h.headers.get('If-None-Match') == '"v1"':
+        hits['etag304'] += 1
+        return (304, {'ETag': '"v1"', 'Cache-Control': 'no-cache'}, '')
+    return (200, {'ETag': '"v1"', 'Cache-Control': 'no-cache', 'Content-Type': 'text/plain'}, 'etag-body')
+def vary_route(h, u):
+    hits['vary'] += 1
+    return (200, {'Content-Type': 'text/plain', 'Cache-Control': 'max-age=60', 'Vary': 'X-Test'}, 'vary:' + (h.headers.get('X-Test') or ''))
+def page_route(h, u):
+    hits['page'] += 1
+    return page("<h1 id=t></h1><script>document.getElementById('t').textContent=location.pathname+'|'+document.URL</script>", {'Cache-Control': 'max-age=60'})
+def sse(h, u):
+    def gen():
+        for i in range(3):
+            yield ('data: msg%d\n\n' % i).encode(); time.sleep(0.2)
+    return ('stream', {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'}, gen())
+def reset(h, u): hits.clear(); return (200, {'Content-Type': 'text/plain'}, 'ok')
 
 SHOW = "<h1 id=t></h1><script>const show=v=>document.getElementById('t').textContent=v;"
 site_a = site(9001, {
@@ -52,6 +84,22 @@ site_a = site(9001, {
               "addEventListener('message',e=>{R.selfOrigin=e.origin;show(JSON.stringify(R))});postMessage('self','*')</script>"),
   '/push': page(SHOW + "history.pushState({}, '', '/pushed?x=1'); show('pushed')</script>"),
   '/pm': page(SHOW + "onmessage=e=>show(e.origin+'|'+e.data)</script><iframe src='%s/child'></iframe>" % B),
+  '/counts': lambda h, u: (200, {'Content-Type': 'application/json'}, json.dumps(hits)),
+  '/reset': reset,
+  '/cnt/fresh': counted('fresh', {'Cache-Control': 'max-age=60'}, 'fresh-body'),
+  '/cnt/etag': etag_route,
+  '/cnt/nostore': counted('nostore', {'Cache-Control': 'no-store'}),
+  '/cnt/plain': counted('plain', {}),
+  '/cnt/vary': vary_route,
+  '/cnt/page': page_route,
+  '/sse': sse,
+  '/sse-page': page("<h1 id=t>wait</h1><script>const got=[];const es=new EventSource('/sse');es.onmessage=e=>{got.push(e.data);"
+                    "if(got.length===3){es.close();document.getElementById('t').textContent=got.join(',')}}</script>"),
+  '/ws': page(SHOW + "const out=[];const ws=new WebSocket('ws://127.0.0.1:9003/chat',['p1','p2']);ws.binaryType='arraybuffer';"
+              "ws.onmessage=e=>{if(typeof e.data==='string'&&e.data[0]==='{'){out.push(e.data);ws.send('hello')}"
+              "else if(e.data==='hello'){out.push('echo');ws.send(new Uint8Array([1,2,3]))}"
+              "else{out.push('bin'+e.data.byteLength);ws.close(1000,'done')}};"
+              "ws.onclose=e=>{show(JSON.stringify({info:JSON.parse(out[0]),rest:out.slice(1).concat(['closed'+e.code]),url:ws.url,inst:ws instanceof WebSocket,open:WebSocket.OPEN,protocol:ws.protocol}))}</script>"),
   '/jsloc': page(SHOW + "show(JSON.stringify([location.href,window.location.hostname,document.location.origin,top===window,window.top===window.self,parent===window,self.location.pathname]))</script>"),
   '/ext': page('<h1 id=t>x</h1><script src="/ext.js"></script>'),
   '/ext.js': (200, {'Content-Type': 'text/javascript'}, "document.getElementById('t').textContent='ext:'+location.href;"),
@@ -80,6 +128,7 @@ site_b = site(9002, {
   '/child': page("<script>parent.postMessage('hi from child','%s')</script>" % A),
 })
 
+wsup = subprocess.Popen(['node', 'test/e2e/ws-echo.js', '9003'], stdout=subprocess.DEVNULL)
 env = dict(os.environ, ALLOY_ALLOW_PRIVATE='1', PORT='8080')
 srv = subprocess.Popen(['node', 'demo/server.js'], env=env); time.sleep(1)
 fails = []
@@ -102,6 +151,12 @@ try:
         def inproxy(): return '/alloy/~/' in pg.evaluate("document.getElementById('view').contentWindow.location.pathname")
         def ev(js): return pg.frames[1].evaluate(js)
         def txt(): return fr.locator('#t').inner_text()
+
+        print('--- demo UI')
+        pg.click('#addr'); pg.keyboard.type('hello world', delay=10)
+        check('address bar accepts real keyboard typing', pg.input_value('#addr'), 'hello world')
+        pg.keyboard.press('Control+A'); pg.keyboard.press('Backspace')
+        check('...and editing keys work', pg.input_value('#addr'), '')
 
         print('--- stage 1/2')
         go(A + '/', 'Hello from A')
@@ -195,8 +250,42 @@ try:
         check('cross-frame postMessage: real sender origin and source', txt(), B + '|true')
         time.sleep(0.5)
         check('...and the reply reaches the child from the real parent', pg.frames[2].title(), 'got:pong@' + A)
+
+        print('--- stage 5: WebSocket, cache, streaming')
+        go(A + '/ws', 'closed')
+        r = json.loads(txt())
+        check('WebSocket handshake carries the page origin', r['info']['origin'], A)
+        check('...and all cookies from the jar, HttpOnly included', 'sid=abc' in r['info']['cookie'] and 'theme=dark' in r['info']['cookie'], True)
+        check('...subprotocol negotiated', (r['info']['protocol'], r['protocol']), ('p2', 'p2'))
+        check('text echo, binary echo and clean close', r['rest'], ['echo', 'bin3', 'closed1000'])
+        check('ws.url is the real URL; instanceof WebSocket', (r['url'], r['inst'], r['open']), ('ws://127.0.0.1:9003/chat', True, 1))
+        go(A + '/sse-page', 'msg0'); check('server-sent events stream through the proxy', txt(), 'msg0,msg1,msg2')
+
+        go(A + '/jsread', 'theme')
+        def counts(): return ev("fetch('/counts').then(r=>r.json())")
+        def get(path, opts='{}'): return ev("fetch('%s', %s).then(r=>r.text())" % (path, opts))
+        ev("fetch('/reset')")
+        get('/cnt/fresh'); b2 = get('/cnt/fresh')
+        check('max-age response is served from cache the 2nd time', (counts()['fresh'], b2), (1, 'fresh-body'))
+        get('/cnt/fresh', "{cache:'reload'}")
+        check('cache: reload bypasses the cache', counts()['fresh'], 2)
+        get('/cnt/fresh', "{cache:'force-cache'}")
+        check('cache: force-cache never goes to the network', counts()['fresh'], 2)
+        bodies = [get('/cnt/etag') for _ in range(3)]
+        c = counts()
+        check('ETag: revalidated each time but answered by 304 from cache', (c['etag'], c['etag304'], bodies), (3, 2, ['etag-body'] * 3))
+        get('/cnt/nostore'); get('/cnt/nostore'); get('/cnt/plain'); get('/cnt/plain')
+        c = counts()
+        check('no-store and header-less responses are never cached', (c['nostore'], c['plain']), (2, 2))
+        v = [get('/cnt/vary', "{headers:{'x-test':'1'}}"), get('/cnt/vary', "{headers:{'x-test':'1'}}"), get('/cnt/vary', "{headers:{'x-test':'2'}}")]
+        check('Vary: a different header value is a different response', (counts()['vary'], v), (2, ['vary:1', 'vary:1', 'vary:2']))
+        ev("fetch('/cnt/fresh',{method:'POST'})")
+        check('POST is never cached', counts()['fresh'], 3)
+        go(A + '/cnt/page', 'cnt/page'); first = txt()
+        go(A + '/jsread', 'theme'); go(A + '/cnt/page', 'cnt/page')
+        check('cached HTML is re-rewritten on every load (runtime still injected)', (counts()['page'], txt(), first), (1, '/cnt/page|' + A + '/cnt/page', '/cnt/page|' + A + '/cnt/page'))
         b.close()
 finally:
-    srv.terminate(); site_a.shutdown(); site_b.shutdown()
+    srv.terminate(); wsup.terminate(); site_a.shutdown(); site_b.shutdown()
 print('\n%d failed: %s' % (len(fails), fails) if fails else '\nall passed')
 raise SystemExit(1 if fails else 0)

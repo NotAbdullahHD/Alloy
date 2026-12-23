@@ -2,9 +2,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { relay } = require('./relay');
+const ws = require('./ws');
 
 const SRC = path.join(__dirname, '..', 'src');
-const ASSETS = { 'sw.js': 'sw.js', 'client.js': 'client.js', 'codec.js': 'codec.js', 'html.js': 'html.js', 'cookies.js': 'cookies.js', 'jsrw.js': 'jsrw.js' };
+const ASSETS = { 'sw.js': 'sw.js', 'client.js': 'client.js', 'codec.js': 'codec.js', 'html.js': 'html.js', 'cookies.js': 'cookies.js', 'jsrw.js': 'jsrw.js', 'httpcache.js': 'httpcache.js' };
 
 // runtime.js = codec + cookies + runtime in one closure, so the page gets no extra globals
 function buildRuntime() {
@@ -19,10 +20,13 @@ function buildRuntime() {
  *   allowPrivate  let pages reach loopback/private addresses (default false)
  *   filter(url, req)  return false to refuse a destination
  *   timeout       upstream timeout in ms (default 30000)
+ *   wsTicketWait  how long a WebSocket upgrade waits for its ticket to be registered (ms, default 10000)
+ *   upgrade(req, socket, head)   WebSocket pass-through; wire it to the server's 'upgrade' event
  */
 function alloy(options = {}) {
   const base = options.base || '/alloy/';
   const opts = { allowPrivate: false, timeout: 30000, ...options };
+  const store = ws.tickets();
 
   function handle(req, res) {
     const { pathname } = new URL(req.url, 'http://x');
@@ -30,6 +34,10 @@ function alloy(options = {}) {
     const rest = pathname.slice(base.length);
 
     if (rest === 'r') { relay(req, res, opts); return true; }
+    if (rest === 'wsreg' && req.method === 'POST') { ws.register(req, res, store, opts); return true; }
+    if (rest === 'wsticket') { // answered by the service worker; reaching us means there is none
+      res.writeHead(503, { 'content-type': 'text/plain' }); res.end('service worker required'); return true;
+    }
 
     if (rest === 'runtime.js') {
       res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
@@ -68,7 +76,15 @@ function alloy(options = {}) {
     return true;
   }
 
-  return { handle, base };
+  // server.on('upgrade', (req, socket, head) => dy.upgrade(req, socket, head) || socket.destroy())
+  function upgrade(req, socket, head) {
+    const { pathname } = new URL(req.url, 'http://x');
+    if (pathname !== base + 'ws') return false;
+    ws.upgrade(req, socket, head, store, opts);
+    return true;
+  }
+
+  return { handle, upgrade, base };
 }
 
 module.exports = { alloy };

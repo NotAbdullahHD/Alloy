@@ -7,8 +7,10 @@ const { alloy } = require('../server/alloy');
 const dy = alloy({ allowPrivate: process.env.ALLOY_ALLOW_PRIVATE === '1' });
 const port = Number(process.env.PORT) || 8080;
 
-http.createServer((req, res) => {
+const server = http.createServer((req, res) => {
   if (dy.handle(req, res)) return;
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(fs.readFileSync(path.join(__dirname, 'index.html')));
-}).listen(port, () => console.log(`Alloy demo: http://localhost:${port}`));
+});
+server.on('upgrade', (req, socket, head) => { if (!dy.upgrade(req, socket, head)) socket.destroy(); });
+server.listen(port, () => console.log(`Alloy demo: http://localhost:${port}`));

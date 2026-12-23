@@ -34,7 +34,7 @@
   alloy.ready.then(() => status.textContent = 'ready', e => status.textContent = e.message);
   const go = () => addr.value && view.go(addr.value);
   document.getElementById('go').onclick = go;
-  addr.onkeydown = (e) => e.key === 'Enter' && go();
+  addr.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
   document.getElementById('back').onclick = () => view.back();
   document.getElementById('fwd').onclick = () => view.forward();
   document.getElementById('reload').onclick = () => view.reload();

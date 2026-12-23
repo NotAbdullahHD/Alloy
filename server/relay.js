@@ -8,7 +8,7 @@ const STRIP_RES = new Set([
   'set-cookie', 'set-cookie2', // sent separately in x-alloy-cookies; the service worker owns the jar
   'content-security-policy', 'content-security-policy-report-only', 'x-frame-options',
   'cross-origin-opener-policy', 'cross-origin-embedder-policy', 'cross-origin-resource-policy',
-  'strict-transport-security', 'public-key-pins',
+  'strict-transport-security', 'public-key-pins', 'permissions-policy', 'feature-policy', // the page runtime relies on sync XHR
 ]);
 // cookie/origin/referer are chosen by the service worker (it owns the jar and knows the real page)
 const STRIP_REQ = new Set(['host', 'connection', 'content-length', 'transfer-encoding']);

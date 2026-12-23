@@ -1,5 +1,5 @@
-/* Alloy service worker (stage 4) */
-importScripts('codec.js', 'html.js', 'cookies.js', 'jsrw.js');
+/* Alloy service worker (stage 5) */
+importScripts('codec.js', 'html.js', 'cookies.js', 'jsrw.js', 'httpcache.js');
 
 const BASE = new URL('./', self.location).pathname; // e.g. "/alloy/"
 const RELAY = BASE + 'r';
@@ -102,6 +102,8 @@ async function handle(e) {
   const url = new URL(req.url);
   const same = url.origin === self.location.origin;
 
+  if (same && url.pathname === BASE + 'wsticket') return wsTicket(url);
+
   // Engine assets and the relay itself: never proxy.
   if (same && url.pathname.startsWith(BASE) && !url.pathname.startsWith(BASE + '~/')) {
     return fetch(req);
@@ -117,6 +119,24 @@ async function handle(e) {
   return viaRelay(e, target, ctx);
 }
 
+// A page is opening a WebSocket: register its ticket id with the real cookies and Origin.
+async function wsTicket(url) {
+  const text = (body, status) => new Response(body, { status, headers: { 'content-type': 'text/plain', 'cache-control': 'no-store' } });
+  let t;
+  try { t = new URL(url.searchParams.get('u')); } catch (e) { return text('bad url', 400); }
+  if (t.protocol !== 'ws:' && t.protocol !== 'wss:') return text('bad url', 400);
+  const jar = await getJar();
+  const headers = { 'user-agent': self.navigator.userAgent };
+  const cookie = jar.header(new URL(t.href.replace(/^ws/, 'http')));
+  if (cookie) headers.cookie = cookie;
+  const origin = url.searchParams.get('o');
+  if (origin) headers.origin = origin;
+  try {
+    const r = await fetch(BASE + 'wsreg', { method: 'POST', cache: 'no-store', body: JSON.stringify({ id: url.searchParams.get('id'), url: t.href, headers }) });
+    return text(await r.text(), r.status);
+  } catch (e) { return text('relay unreachable', 502); }
+}
+
 function refererFor(req, ctx, t) {
   if (!ctx) return null;
   const p = req.referrerPolicy;
@@ -127,6 +147,51 @@ function refererFor(req, ctx, t) {
   if (p === 'same-origin') return cross ? null : full;
   if (p === '' || p === 'origin-when-cross-origin' || p === 'strict-origin-when-cross-origin') return cross ? ctx.origin + '/' : full;
   return full;
+}
+
+// ---------- HTTP cache (Cache API storage, rules in httpcache.js) ----------
+
+const CACHE_NAME = 'alloy-http-1';
+const CACHE_KEY_BASE = 'https://alloy-cache.invalid/';
+const MAX_ENTRIES = 500;
+let putsSincePrune = 0;
+
+const metaHeaders = (m) => ({ 'x-alloy-meta': encodeURIComponent(JSON.stringify(m)), 'content-type': 'application/octet-stream' });
+const readMeta = (resp) => { try { return JSON.parse(decodeURIComponent(resp.headers.get('x-alloy-meta'))); } catch (e) { return null; } };
+
+async function pruneCache(cache) {
+  if (++putsSincePrune < 25) return;
+  putsSincePrune = 0;
+  const keys = await cache.keys();
+  if (keys.length > MAX_ENTRIES) for (const k of keys.slice(0, keys.length - MAX_ENTRIES + 100)) await cache.delete(k);
+}
+
+// One round trip through the relay. Returns { error } or { status, statusText, pairs, cookies, body }.
+async function relayFetch(req, target, headers, body) {
+  let r;
+  try {
+    r = await fetch(RELAY, {
+      method: 'POST',
+      cache: 'no-store',
+      headers: {
+        'x-alloy-url': encodeURIComponent(target),
+        'x-alloy-method': req.method,
+        'x-alloy-headers': encodeURIComponent(JSON.stringify(headers)),
+      },
+      body,
+    });
+  } catch (err) {
+    return { error: new Response('Alloy: relay unreachable: ' + err.message, { status: 502 }) };
+  }
+  const err = r.headers.get('x-alloy-error');
+  if (err) return { error: new Response('Alloy: ' + decodeURIComponent(err), { status: 502 }) };
+  return {
+    status: Number(r.headers.get('x-alloy-status')) || 502,
+    statusText: decodeURIComponent(r.headers.get('x-alloy-status-text') || ''),
+    pairs: JSON.parse(decodeURIComponent(r.headers.get('x-alloy-headers') || '[]')),
+    cookies: JSON.parse(decodeURIComponent(r.headers.get('x-alloy-cookies') || '[]')),
+    body: r.body,
+  };
 }
 
 async function viaRelay(e, target, ctxHref) {
@@ -149,34 +214,52 @@ async function viaRelay(e, target, ctxHref) {
 
   const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer();
 
-  let r;
-  try {
-    r = await fetch(RELAY, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: {
-        'x-alloy-url': encodeURIComponent(target),
-        'x-alloy-method': req.method,
-        'x-alloy-headers': encodeURIComponent(JSON.stringify(headers)),
-      },
-      body,
-    });
-  } catch (err) {
-    return new Response('Alloy: relay unreachable: ' + err.message, { status: 502 });
+  // ---- cache lookup (GET only; never with Authorization or Range) ----
+  const cacheable = req.method === 'GET' && !headers.range && !headers.authorization;
+  let cache = null, keyReq = null, stale = null, staleMeta = null, res = null;
+  if (cacheable) {
+    cache = await caches.open(CACHE_NAME);
+    keyReq = new Request(CACHE_KEY_BASE + encodeURIComponent(target));
+    if (req.cache !== 'no-store' && req.cache !== 'reload') {
+      const hit = await cache.match(keyReq);
+      const m = hit && readMeta(hit);
+      if (m && AlloyHttpCache.varyMatches(m, headers)) {
+        const state = AlloyHttpCache.evaluate(m, Date.now(), req.cache);
+        if (state === 'fresh') res = { status: m.status, statusText: m.statusText, pairs: m.pairs, cookies: [], body: hit.body };
+        else if (state === 'revalidate') { stale = hit; staleMeta = m; Object.assign(headers, AlloyHttpCache.conditionalHeaders(m)); }
+      }
+    }
   }
 
-  const err = r.headers.get('x-alloy-error');
-  if (err) return new Response('Alloy: ' + decodeURIComponent(err), { status: 502 });
+  if (!res) {
+    res = await relayFetch(req, target, headers, body);
+    if (res.error) return res.error;
+    const now = Date.now();
+    if (stale && res.status === 304) {
+      // still valid: refresh the stored entry and serve it
+      const m = AlloyHttpCache.refreshed(staleMeta, res.pairs, now);
+      const copy = stale.clone();
+      e.waitUntil(cache.put(keyReq, new Response(stale.body, { headers: metaHeaders(m) })).catch(() => {}));
+      res = { status: m.status, statusText: m.statusText, pairs: m.pairs, cookies: res.cookies, body: copy.body };
+    } else if (cacheable) {
+      const ctype = (AlloyHttpCache.headerMap(res.pairs)['content-type'] || '').toLowerCase();
+      const m = res.body && !/^(?:video|audio)\//.test(ctype) ? AlloyHttpCache.makeMeta(res.status, res.statusText, res.pairs, headers, now) : null;
+      if (m) {
+        const [toCache, toPage] = res.body.tee();
+        res.body = toPage;
+        e.waitUntil(cache.put(keyReq, new Response(toCache, { headers: metaHeaders(m) })).then(() => pruneCache(cache), () => {}));
+      } else if (stale) {
+        e.waitUntil(cache.delete(keyReq)); // the origin replaced the entry with something we will not keep
+      }
+    }
+  }
 
-  const status = Number(r.headers.get('x-alloy-status')) || 502;
-  const statusText = decodeURIComponent(r.headers.get('x-alloy-status-text') || '');
-  const pairs = JSON.parse(decodeURIComponent(r.headers.get('x-alloy-headers') || '[]'));
+  const { status, statusText, pairs } = res;
 
   // Set-Cookie -> jar (browsers ignore it when credentials are omitted)
-  if (withCreds) {
-    const list = JSON.parse(decodeURIComponent(r.headers.get('x-alloy-cookies') || '[]'));
+  if (withCreds && res.cookies.length) {
     const changes = [];
-    for (const str of list) { const ch = jar.setFromHeader(str, t); if (ch) changes.push(ch); }
+    for (const str of res.cookies) { const ch = jar.setFromHeader(str, t); if (ch) changes.push(ch); }
     if (changes.length) e.waitUntil(persist(jar).then(() => broadcast(changes)));
   }
 
@@ -189,7 +272,7 @@ async function viaRelay(e, target, ctxHref) {
   }
 
   const noBody = status === 204 || status === 205 || status === 304 || req.method === 'HEAD';
-  let out = noBody ? null : r.body;
+  let out = noBody ? null : res.body;
   const ct = (headersOut.get('content-type') || '').toLowerCase();
   if (out && /^(?:text\/html|application\/xhtml\+xml)/.test(ct) && !/utf-?16|ucs-?2/.test(ct)) {
     // Only real documents get the client runtime (not fetched HTML fragments).

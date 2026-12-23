@@ -4,9 +4,14 @@
   "description": "Alloy - a service-worker web proxy engine (early alpha)",
   "main": "server/alloy.js",
   "license": "MIT",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "demo": "node demo/server.js",
     "test": "node --test --test-timeout=30000 \"test/*.test.js\""
+  },
+  "devDependencies": {
+    "ws": "^8.23.4"
   }
 }
