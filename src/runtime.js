@@ -86,6 +86,13 @@
   // A URL that already points into the proxy (or at an engine asset).
   function isProxied(u) { return u.origin === location.origin && u.pathname.startsWith(base); }
 
+  // "http://proxy-host/path" without the prefix was built from the proxy's own origin
+  // (destructured location etc.): it means that path on the real site.
+  function toReal(u) {
+    return u.origin === location.origin && !u.pathname.startsWith(base)
+      ? new URL(u.pathname + u.search + u.hash, realOrigin()) : u;
+  }
+
   // Absolute / protocol-relative URL -> proxied URL. Everything else is returned as is.
   function mapUrlValue(v) {
     const s = String(v);
@@ -93,7 +100,7 @@
     if (js) { const r = AlloyJs.rewrite(js[2]); return r === js[2] ? s : js[1] + r; }
     if (!/^\s*(?:https?:)?\/\//i.test(s)) return s;
     let u;
-    try { u = new URL(s.trim(), realHref()); } catch (e) { return s; }
+    try { u = toReal(new URL(s.trim(), realHref())); } catch (e) { return s; }
     if (isProxied(u)) return s;
     return AlloyCodec.encode(u.href, base);
   }
@@ -198,7 +205,7 @@
   function mapHistoryUrl(v, method) {
     const s = String(v);
     let u;
-    try { u = new URL(s, realHref()); } catch (e) { return s; }
+    try { u = toReal(new URL(s, realHref())); } catch (e) { return s; }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return s;
     if (isProxied(u)) return s;
     if (u.origin !== realOrigin()) {
@@ -299,7 +306,7 @@
   function navigate(v, replace) {
     const s = String(v);
     let u;
-    try { u = new URL(s, realHref()); } catch (e) { throw new DOMException("Failed to parse URL from '" + s + "'", 'SyntaxError'); }
+    try { u = toReal(new URL(s, realHref())); } catch (e) { throw new DOMException("Failed to parse URL from '" + s + "'", 'SyntaxError'); }
     if (u.protocol !== 'http:' && u.protocol !== 'https:') { nativeLocation.assign(s); return; }
     const p = isProxied(u) ? u.pathname + u.search + u.hash : AlloyCodec.encode(u.href, base);
     if (replace) nativeLocation.replace(p); else nativeLocation.assign(p);
@@ -414,6 +421,32 @@
     Object.defineProperty(AlloyWebSocket, 'name', { value: 'WebSocket', configurable: true });
     fakeSource.set(AlloyWebSocket, nativeToString.call(NativeWebSocket));
     Object.defineProperty(window, 'WebSocket', { value: AlloyWebSocket, writable: true, configurable: true, enumerable: false });
+  }
+
+  // ---------- workers ----------
+
+  // new Worker("https://real.site/w.js") is cross-origin here; load it through the proxy.
+  for (const name of ['Worker', 'SharedWorker']) {
+    const Native = window[name];
+    if (!Native) continue;
+    const Wrapped = new Proxy(Native, {
+      construct(t, args, nt) {
+        if (args.length) args[0] = mapUrlValue(args[0]);
+        return Reflect.construct(t, args, nt === Wrapped ? t : nt);
+      },
+    });
+    fakeSource.set(Wrapped, nativeToString.call(Native));
+    Object.defineProperty(window, name, { value: Wrapped, writable: true, configurable: true, enumerable: false });
+  }
+
+  // A site's own service worker would fight Alloy's for this origin: refuse it cleanly,
+  // the way a browser with service workers disabled would.
+  if (window.ServiceWorkerContainer) {
+    wrapMethod(ServiceWorkerContainer.prototype, 'register', () => function register() {
+      const p = Promise.reject(new DOMException('Service workers are not available here.', 'SecurityError'));
+      p.catch(() => {}); // fire-and-forget callers must not see an uncaught rejection
+      return p;
+    });
   }
 
   // ---------- code created at run time ----------

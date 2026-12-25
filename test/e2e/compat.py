@@ -11,7 +11,7 @@ anyway are separated from errors Alloy causes. Output goes to compat-report/:
 report.md (read this), report.json (every event) and screenshots/.
 It only records; it does not judge whether a feature such as login works.
 """
-import argparse, json, os, re, shutil, socket, subprocess, sys, time, traceback
+import argparse, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time, traceback
 import urllib.request
 from collections import Counter, defaultdict
 from urllib.parse import urljoin, urlsplit
@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 
 # (name, category, url, selector that proves the page really rendered)
 SITES = [
-    ('example',           'static',    'https://example.com/', 'h1'),
+    ('example',           'static',    'https://example.com/', 'h1, p'),
     ('hackernews',        'static',    'https://news.ycombinator.com/', '.athing'),
     ('mdn',               'docs',      'https://developer.mozilla.org/en-US/docs/Web/JavaScript', 'main h1'),
     ('python-docs',       'docs',      'https://docs.python.org/3/', '.body h1'),
@@ -33,7 +33,7 @@ SITES = [
     ('gitlab',            'app',       'https://gitlab.com/explore', 'main'),
     ('stackoverflow',     'app',       'https://stackoverflow.com/questions', '#questions, .s-post-summary'),
     ('npm',               'app',       'https://www.npmjs.com/package/ws', '#readme, h1'),
-    ('pypi',              'app',       'https://pypi.org/project/playwright/', '.package-header__name'),
+    ('pypi',              'app',       'https://pypi.org/project/playwright/', '.package-header__name, main h1'),
     ('duckduckgo',        'search',    'https://duckduckgo.com/?q=service+worker', '[data-testid=result], .result'),
     ('bing',              'search',    'https://www.bing.com/search?q=service+worker', '#b_results .b_algo'),
     ('google',            'search',    'https://www.google.com/', 'textarea[name=q], input[name=q]'),
@@ -343,9 +343,9 @@ def write_report(results, out_dir, args):
                   f, indent=1)
     tally = Counter(r['verdict'] for r in results)
     md = ['# Alloy compatibility report', '', time.strftime('%Y-%m-%d %H:%M'), '',
-          ' · '.join('%s: %d' % (k, tally[k]) for k in ('PASS', 'DEGRADED', 'FAIL', 'BLOCKED', 'SKIP', 'ERROR') if tally[k]),
+          ' · '.join('%s: %d' % (k, tally[k]) for k in ('PASS', 'DEGRADED', 'FAIL', 'BLOCKED', 'SKIP', 'HANG', 'ERROR') if tally[k]),
           '', '| Site | Category | Verdict | Why |', '|---|---|---|---|']
-    order = ['FAIL', 'ERROR', 'BLOCKED', 'DEGRADED', 'SKIP', 'PASS']
+    order = ['FAIL', 'HANG', 'ERROR', 'BLOCKED', 'DEGRADED', 'SKIP', 'PASS']
     ranked = sorted(results, key=lambda r: order.index(r['verdict']))
     md += ['| %s | %s | %s | %s |' % (r['name'], r['category'], r['verdict'], cell(', '.join(r['reasons']))) for r in ranked]
 
@@ -370,6 +370,8 @@ def write_report(results, out_dir, args):
         md += ['', '### %s: %s' % (r['name'], r['verdict']), '', r['url'], '']
         if p.get('nav_error'):
             md.append('- navigation: `%s`' % cell(p['nav_error']))
+        if r['verdict'] == 'SKIP' and (r.get('direct') or {}).get('nav_error'):
+            md.append('- direct load: `%s`' % cell(r['direct']['nav_error']))
         if p.get('final_url'):
             md.append('- ended at: `%s` (HTTP %s, title `%s`)' % (cell(p['final_url']), p['status'], cell(p['title'][:80])))
         for k, v in p.get('signals', {}).items():
@@ -415,6 +417,84 @@ def start_server(log_path):
     sys.exit('demo server did not start, see ' + log_path)
 
 
+def child(job_file):
+    """Test one site in this process; the parent kills us if a page freezes."""
+    with open(job_file, encoding='utf-8') as f:
+        job = json.load(f)
+    name, category, url, selector = job['site']
+    args = argparse.Namespace(**job['args'])
+    r = dict(name=name, category=category, url=url, selector=selector, new=[], reasons=[])
+
+    def stage(text):
+        with open(job_file + '.stage', 'w') as f:
+            f.write(text)
+
+    try:
+        with sync_playwright() as pw:
+            stage('browser start')
+            browser = pw.chromium.launch(headless=not args.headed)
+            # "HeadlessChrome" in the UA gets blocked on sight by many sites
+            probe = browser.new_page()
+            args.user_agent = probe.evaluate('navigator.userAgent').replace('HeadlessChrome', 'Chrome')
+            probe.close()
+            shot = os.path.join(job['shots'], re.sub(r'[^\w.-]+', '_', name))
+            direct = None
+            if not args.no_baseline:
+                stage('direct load')
+                direct = load(browser, url, selector, args, shot=shot + '-direct.png')
+            stage('load through Alloy')
+            proxy = load(browser, url, selector, args, origin=job['origin'], shot=shot + '-alloy.png')
+            verdict, reasons, new = judge(proxy, direct)
+            r.update(verdict=verdict, reasons=reasons, new=new, proxy=proxy, direct=direct)
+            with open(job_file + '.result', 'w', encoding='utf-8') as f:
+                json.dump(r, f)
+    except Exception:
+        traceback.print_exc()
+    return 0
+
+
+def kill_tree(proc):
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    proc.wait()
+
+
+def run_isolated(site, origin, shots, args):
+    name, category, url, selector = site
+    with tempfile.TemporaryDirectory() as tmp:
+        job = os.path.join(tmp, 'job.json')
+        with open(job, 'w', encoding='utf-8') as f:
+            json.dump(dict(site=site, origin=origin, shots=shots, args=vars(args)), f)
+        with open(os.path.join(args.out, 'harness.log'), 'a', encoding='utf-8') as log:
+            proc = subprocess.Popen([sys.executable, os.path.abspath(__file__), '--child', job],
+                                    stdout=log, stderr=log, start_new_session=os.name != 'nt')
+            hung = False
+            try:
+                proc.wait(timeout=args.site_limit)
+            except subprocess.TimeoutExpired:
+                hung = True
+                kill_tree(proc)
+            except KeyboardInterrupt:
+                kill_tree(proc)
+                raise
+        if os.path.exists(job + '.result'):
+            with open(job + '.result', encoding='utf-8') as f:
+                return json.load(f)
+        where = 'start'
+        if os.path.exists(job + '.stage'):
+            with open(job + '.stage') as f:
+                where = f.read()
+        why = ('frozen for %ds during the %s' % (args.site_limit, where) if hung
+               else 'crashed during the %s, see harness.log' % where)
+        return dict(name=name, category=category, url=url, selector=selector, new=[],
+                    verdict='HANG' if hung else 'ERROR', reasons=[why])
+
+
 def main():
     ap = argparse.ArgumentParser(description='Alloy site-compatibility suite')
     ap.add_argument('--only', action='append', help='substring of name, category or URL (repeatable)')
@@ -425,7 +505,11 @@ def main():
     ap.add_argument('--timeout', type=float, default=30, help='seconds per load step')
     ap.add_argument('--settle', type=float, default=5, help='seconds to keep listening after load')
     ap.add_argument('--out', default=os.path.join(ROOT, 'compat-report'))
+    ap.add_argument('--site-limit', type=float, default=240, help='hard limit in seconds for one site')
+    ap.add_argument('--child', help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.child:
+        return child(args.child)
 
     sites = [(urlsplit(u).netloc or u, 'custom', u, 'body') for u in args.url] if args.url else SITES
     if args.only:
@@ -444,36 +528,18 @@ def main():
     server, origin = start_server(os.path.join(args.out, 'server.log'))
     results = []
     try:
-        with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=not args.headed)
-            # "HeadlessChrome" in the UA gets blocked on sight by many sites
-            probe = browser.new_page()
-            args.user_agent = probe.evaluate('navigator.userAgent').replace('HeadlessChrome', 'Chrome')
-            probe.close()
-            for i, (name, category, url, selector) in enumerate(sites, 1):
-                print('[%d/%d] %-18s ' % (i, len(sites), name), end='', flush=True)
-                r = dict(name=name, category=category, url=url, selector=selector, new=[], reasons=[])
-                try:
-                    if not browser.is_connected():
-                        browser = pw.chromium.launch(headless=not args.headed)
-                    slug = re.sub(r'[^\w.-]+', '_', name)
-                    direct = None
-                    if not args.no_baseline:
-                        direct = load(browser, url, selector, args, shot=os.path.join(shots, slug + '-direct.png'))
-                    proxy = load(browser, url, selector, args, origin=origin,
-                                 shot=os.path.join(shots, slug + '-alloy.png'))
-                    verdict, reasons, new = judge(proxy, direct)
-                    r.update(verdict=verdict, reasons=reasons, new=new, proxy=proxy, direct=direct)
-                except Exception:
-                    r.update(verdict='ERROR', reasons=['harness error: ' + traceback.format_exc().strip().split('\n')[-1]])
-                results.append(r)
-                print('%-8s %s' % (r['verdict'], ', '.join(r['reasons'])[:100]), flush=True)
-                write_report(results, args.out, args)  # after every site, so Ctrl+C keeps results
-            browser.close()
+        for i, site in enumerate(sites, 1):
+            print('[%d/%d] %-18s ' % (i, len(sites), site[0]), end='', flush=True)
+            r = run_isolated(site, origin, shots, args)
+            results.append(r)
+            print('%-8s %s' % (r['verdict'], ', '.join(r['reasons'])[:100]), flush=True)
+            write_report(results, args.out, args)  # after every site, so Ctrl+C keeps results
+    except KeyboardInterrupt:
+        print('\nstopped')
     finally:
         server.terminate()
     print('\nreport: ' + os.path.join(args.out, 'report.md'))
-    return 1 if any(r['verdict'] in ('FAIL', 'ERROR') for r in results) else 0
+    return 1 if any(r['verdict'] in ('FAIL', 'HANG', 'ERROR') for r in results) else 0
 
 
 if __name__ == '__main__':

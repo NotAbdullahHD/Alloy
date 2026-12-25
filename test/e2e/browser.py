@@ -73,6 +73,8 @@ site_a = site(9001, {
   '/page2': page('<h1 id=t>Page two</h1>'),
   '/search': lambda h, u: page('<h1 id=t>query=%s</h1>' % parse_qs(u.query).get('q', [''])[0]),
   '/go': (302, {'Location': '/page2'}, ''),
+  '/regress': page('<h1 id=t>regress</h1>'),
+  '/w.js': (200, {'Content-Type': 'text/javascript'}, "postMessage('worker-ok')"),
   '/meta': page('<meta http-equiv="refresh" content="0;url=%s/"><p>redirecting</p>' % B),
   '/set': page('<h1 id=t>set</h1>', {'Set-Cookie': ['sid=abc; Path=/; HttpOnly', 'theme=dark; Path=/']}),
   '/jsread': page(SHOW + 'show(document.cookie)</script>'),
@@ -123,6 +125,9 @@ document.body.insertAdjacentHTML('beforeend', `<button id=ob onclick="location.h
 site_b = site(9002, {
   '/': lambda h, u: page('<h1 id=t>Hello from B</h1><a id=back href="%s/">back</a>' % A),
   '/echo-cookie': echo,
+  '/redir': (302, {'Location': '/landed', 'Access-Control-Allow-Origin': '*'}, ''),
+  '/nocors': (200, {'Content-Type': 'text/plain'}, 'landed'),
+  '/landed': (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'landed'),
   '/ls': page(SHOW + "show(localStorage.getItem('k') || 'none')</script>"),
   '/pongchild': page("<script>parent.postMessage('ping','%s');onmessage=e=>{document.title='got:'+e.data+'@'+e.origin}</script>" % A),
   '/child': page("<script>parent.postMessage('hi from child','%s')</script>" % A),
@@ -175,6 +180,20 @@ try:
         check('GET form with absolute action', addr(), A + '/search?q=cats')
         go(A + '/meta', 'from B'); check('meta refresh to another site', inproxy(), True)
         go(A + '/go', 'Page two'); check('http redirect', addr(), A + '/page2')
+
+        print('--- stage 6 regressions')
+        go(A + '/regress', 'regress')
+        check('redirect on a cross-origin request does not loop',
+              ev("fetch('%s/redir').then(r=>r.text()).catch(e=>'error: '+e.message)" % B), 'landed')
+        check('a blob: worker goes through the relay',
+              ev("new Promise(ok=>{const s=\"fetch('%s/nocors').then(r=>r.text()).then(postMessage,e=>postMessage('error'))\";"
+                 "const w=new Worker(URL.createObjectURL(new Blob([s])));w.onmessage=e=>ok(e.data)})" % B), 'landed')
+        check('new Worker(absolute URL) works',
+              ev("new Promise(ok=>{try{const w=new Worker('%s/w.js');w.onmessage=e=>ok(e.data);w.onerror=()=>ok('error')}catch(e){ok(e.name)}})" % A), 'worker-ok')
+        check('a site cannot replace the service worker',
+              ev("navigator.serviceWorker.register('/sw.js').then(()=>'registered',e=>e.name)"), 'SecurityError')
+        check('history URL built from the proxy origin is accepted',
+              ev("(()=>{const w=window;const {location:l}=w;history.replaceState({},'',l.origin+'/kept');return document.URL})()"), A + '/kept')
 
         print('--- stage 3: cookies')
         go(A + '/set', 'set')

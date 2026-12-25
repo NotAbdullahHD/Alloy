@@ -204,7 +204,11 @@
         }
         if (t.t === 'id' || t.t === 'str' || t.t === 'num' || t.t === 're') {
           if (t.t === 'id' && NOT_OPERAND.has(t.v)) return -1;
-          const before = toks[j - 1];
+          let before = toks[j - 1];
+          if (isP(before, '#')) { // private name: "this.#top" is one member access
+            j--; before = toks[j - 1];
+            if (!isMemberDot(before)) return j;
+          }
           if (isMemberDot(before)) { j -= 2; continue; }
           if (before && before.t === 'id' && before.v === 'new') return j - 1;
           return j;

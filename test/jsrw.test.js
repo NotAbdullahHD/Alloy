@@ -118,6 +118,12 @@ test('unchanged scripts come back as the same string', () => {
   assert.equal(rewrite('var s = "stop"; var laptop = 1;'), 'var s = "stop"; var laptop = 1;');
 });
 
+test('private names are never split by a rewrite', () => {
+  assert.equal(rewrite('this.#top.location'), '$alloy.ref(this.#top).location');
+  assert.equal(rewrite('a.#win.postMessage(m, o)'), '$alloy.pm(a.#win, m, o)');
+  assert.equal(rewrite('this.#location = 1'), 'this.#location = 1');
+});
+
 test('fails open on anything it cannot tokenize safely', () => {
   for (const bad of ['foo( location', 'var s = "unterminated location', 'var t = `open ${location', 'x = /unterminated location', 'if (a) { location = 1 ']) {
     assert.equal(rewrite(bad), bad, bad);

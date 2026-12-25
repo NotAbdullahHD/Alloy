@@ -112,11 +112,26 @@ async function handle(e) {
   const ctx = await contextUrl(e);
   let target = same ? decodeProxied(req.url) : null;
   if (!target) {
-    if (!ctx) return fetch(req); // not a proxied page: leave alone
+    if (!ctx) {
+      // Leave our own origin and the host app alone. Any other cross-origin request comes from
+      // proxied content that lost its context (blob: worker, origin-only referrer): relay it.
+      if (same || !/^https?:$/.test(url.protocol) || await isHostPage(e)) return fetch(req);
+    }
     // Same-origin request from a proxied page (e.g. "/img.png") -> real origin.
     target = same ? new URL(url.pathname + url.search, ctx).href : req.url;
+    // A frame navigating to an unprefixed path would lose its context: put the prefix back.
+    if (same && req.mode === 'navigate') {
+      return Response.redirect(self.location.origin + AlloyCodec.encode(target, BASE), 307);
+    }
   }
   return viaRelay(e, target, ctx);
+}
+
+// The application embedding Alloy: a top-level window on our origin that is not proxied.
+async function isHostPage(e) {
+  if (!e.clientId) return false;
+  const c = await Promise.race([self.clients.get(e.clientId), new Promise((r) => setTimeout(r, 300))]);
+  return !!c && c.frameType === 'top-level' && c.url.startsWith(self.location.origin + '/') && !decodeProxied(c.url);
 }
 
 // A page is opening a WebSocket: register its ticket id with the real cookies and Origin.
@@ -198,7 +213,7 @@ async function viaRelay(e, target, ctxHref) {
   const req = e.request;
   const t = new URL(target);
   const ctx = ctxHref ? new URL(ctxHref) : null;
-  const cross = !!ctx && ctx.origin !== t.origin;
+  const cross = !ctx || ctx.origin !== t.origin;
   const withCreds = req.credentials === 'include' || (req.credentials === 'same-origin' && !cross);
 
   const headers = {};
@@ -263,10 +278,19 @@ async function viaRelay(e, target, ctxHref) {
     if (changes.length) e.waitUntil(persist(jar).then(() => broadcast(changes)));
   }
 
+  // A relative Location resolves against the request's URL. If the page asked for a real
+  // (cross-origin) URL, "/alloy/~/..." would land on that host, so hand back the real URL:
+  // the browser follows it and this worker intercepts it again.
+  const direct = new URL(req.url).origin !== self.location.origin;
+
   const headersOut = new Headers();
   for (const [k, v] of pairs) {
     if (k === 'location') {
-      try { headersOut.set('location', AlloyCodec.encode(new URL(v, target).href, BASE)); continue; } catch {}
+      try {
+        const next = new URL(v, target).href;
+        headersOut.set('location', direct ? next : self.location.origin + AlloyCodec.encode(next, BASE));
+        continue;
+      } catch {}
     }
     try { headersOut.append(k, v); } catch {}
   }
