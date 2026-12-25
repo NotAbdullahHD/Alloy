@@ -229,7 +229,31 @@
     ['HTMLButtonElement', 'formAction'], ['HTMLInputElement', 'formAction'],
   ];
   for (const [ctor, prop] of URL_PROPS) {
-    if (window[ctor]) wrapAccessor(window[ctor].prototype, prop, { set(v, s) { s.call(this, mapUrlValue(v)); } });
+    if (window[ctor]) wrapAccessor(window[ctor].prototype, prop, { get(g) { return unproxy(g.call(this)); }, set(v, s) { s.call(this, mapUrlValue(v)); } });
+  }
+  // Links double as URL parsers (a.href = x; a.origin), so reading one back must describe
+  // the real URL, not the proxied one the setter stored.
+  for (const ctor of ['HTMLAnchorElement', 'HTMLAreaElement']) {
+    const proto = window[ctor] && window[ctor].prototype;
+    if (!proto) continue;
+    const nativeHref = findDesc(proto, 'href')[1].get; // already unproxies, see URL_PROPS
+    const parsed = (el) => {
+      try { return toReal(new URL(nativeHref.call(el))); } catch (e) { return null; }
+    };
+    wrapAccessor(proto, 'href', { get(g) { const u = parsed(this); return u ? u.href : g.call(this); } });
+    wrapAccessor(proto, 'origin', { get(g) { const u = parsed(this); return u ? u.origin : g.call(this); } });
+    for (const part of ['protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) {
+      wrapAccessor(proto, part, {
+        get(g) { const u = parsed(this); return u ? u[part] : g.call(this); },
+        set(v, s) {
+          const u = parsed(this);
+          if (!u) { s.call(this, v); return; }
+          u[part] = v;
+          this.href = u.href;
+        },
+      });
+    }
+    wrapMethod(proto, 'toString', () => function toString() { return this.href; });
   }
   for (const ctor of ['HTMLAnchorElement', 'HTMLAreaElement', 'HTMLFormElement', 'HTMLBaseElement']) {
     if (window[ctor]) wrapAccessor(window[ctor].prototype, 'target', { set(v, s) { s.call(this, fixTarget(v)); } });

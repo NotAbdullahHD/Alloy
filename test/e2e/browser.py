@@ -206,6 +206,15 @@ try:
                           ('append(string)', 's.append(c)'), ('insertBefore(text)', 's.insertBefore(document.createTextNode(c),null)')):
             check('script filled with %s is rewritten' % how,
                   ev("(()=>{const c='window.got=location.pathname';const s=document.createElement('script');window.got='';%s;document.body.append(s);return window.got})()" % fill), '/regress')
+        parts = "[a.href,a.origin,a.host,a.pathname,a.search,String(a)]"
+        check('a link used as a URL parser describes the real URL',
+              ev("(()=>{const a=document.createElement('a');a.href='%s/lib/x.js?v=1';return %s})()" % (B, parts)),
+              [B + '/lib/x.js?v=1', B, B_HOST, '/lib/x.js', '?v=1', B + '/lib/x.js?v=1'])
+        check('...also for relative links',
+              ev("(()=>{const a=document.createElement('a');a.href='/rel';return [a.href,a.origin,a.pathname]})()"), [A + '/rel', A, '/rel'])
+        check('...and writing a part keeps it proxied',
+              ev("(()=>{const a=document.createElement('a');a.href='%s/one';a.pathname='/two';return [a.href,a.getAttribute('href').includes('/alloy/~/')]})()" % B),
+              [B + '/two', True])
         check('a site cannot replace the service worker',
               ev("navigator.serviceWorker.register('/sw.js').then(()=>'registered',e=>e.name)"), 'SecurityError')
         check('history URL built from the proxy origin is accepted',
