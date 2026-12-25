@@ -202,6 +202,10 @@ try:
                  "s.onload=()=>ok(window.sriRan);s.onerror=()=>ok('blocked');document.body.append(s)})" % SRI), 'object')
         check('FedCM cannot go around the proxy',
               ev("navigator.credentials.get({identity:{providers:[{configURL:'https://idp.invalid/c.json',clientId:'x'}]}}).then(()=>'ran',e=>e.name)"), 'NotSupportedError')
+        for how, fill in (('innerHTML', 's.innerHTML=c'), ('appendChild(text)', 's.appendChild(document.createTextNode(c))'),
+                          ('append(string)', 's.append(c)'), ('insertBefore(text)', 's.insertBefore(document.createTextNode(c),null)')):
+            check('script filled with %s is rewritten' % how,
+                  ev("(()=>{const c='window.got=location.pathname';const s=document.createElement('script');window.got='';%s;document.body.append(s);return window.got})()" % fill), '/regress')
         check('a site cannot replace the service worker',
               ev("navigator.serviceWorker.register('/sw.js').then(()=>'registered',e=>e.name)"), 'SecurityError')
         check('history URL built from the proxy origin is accepted',

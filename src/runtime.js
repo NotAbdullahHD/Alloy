@@ -494,5 +494,21 @@
       wrapAccessor(HTMLScriptElement.prototype, prop, { set(v, s) { s.call(this, isJsScript(this) ? rewriteArg(typeof v === 'string' ? v : String(v)) : v); } });
     }
   }
+  // Script source can also arrive as innerHTML or as inserted text; it runs on insertion,
+  // so it has to be rewritten on the way in.
+  wrapAccessor(Element.prototype, 'innerHTML', { set(v, s) { s.call(this, this instanceof HTMLScriptElement && isJsScript(this) ? rewriteArg(String(v)) : v); } });
+  const rewriteChild = (n) => {
+    if (typeof n === 'string') return AlloyJs.rewrite(n);
+    if (n && n.nodeType === 3) { const r = AlloyJs.rewrite(n.data); if (r !== n.data) n.data = r; }
+    return n;
+  };
+  for (const [proto, name] of [[Node.prototype, 'appendChild'], [Node.prototype, 'insertBefore'], [Element.prototype, 'append'], [Element.prototype, 'prepend'], [Element.prototype, 'replaceChildren']]) {
+    const orig = proto[name];
+    if (!orig) continue;
+    // defined on <script> only, so no other element pays for it
+    const fn = { [name](...args) { return orig.apply(this, isJsScript(this) ? args.map(rewriteChild) : args); } }[name];
+    fakeSource.set(fn, nativeToString.call(orig));
+    Object.defineProperty(HTMLScriptElement.prototype, name, { value: fn, writable: true, configurable: true, enumerable: false });
+  }
   wrapAccessor(HTMLElement.prototype, 'innerText', { set(v, s) { s.call(this, this instanceof HTMLScriptElement && isJsScript(this) ? rewriteArg(String(v)) : v); } });
 })();

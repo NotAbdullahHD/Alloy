@@ -102,6 +102,7 @@ def scrub(text, origin):
 def signature(kind, text):
     """Collapse the parts that differ between two loads of the same error."""
     text = re.sub(r'(https?://[^\s?#\'")]+)[?#][^\s\'")]*', r'\1', text)  # query strings
+    text = re.sub(r'\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b', '<uuid>', text, flags=re.I)
     text = re.sub(r'\b[0-9a-f]{8,}\b', '<hash>', text, flags=re.I)
     text = re.sub(r'\d+', 'N', text)
     return kind + ': ' + text[:300]
