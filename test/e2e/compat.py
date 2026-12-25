@@ -244,9 +244,10 @@ class Debugger:
     """Attached before navigation, because a busy renderer no longer accepts a new debugger."""
 
     def __init__(self, ctx, page, origin):
-        self.page, self.origin, self.paused, self.probing = page, origin, [], False
+        self.page, self.origin, self.paused, self.probing, self.starts = page, origin, [], False, {}
         self.cdp = ctx.new_cdp_session(page)
         self.cdp.on('Debugger.paused', self.on_paused)
+        self.cdp.on('Debugger.scriptParsed', lambda s: self.starts.__setitem__(s['scriptId'], (s['startLine'], s['startColumn'])))
         self.cdp.send('Debugger.enable')
         self.cdp.send('Debugger.setBreakpointsActive', {'active': False})  # ignore "debugger;"
 
@@ -276,7 +277,9 @@ class Debugger:
                 line, col, code = loc['lineNumber'], loc.get('columnNumber', 0), ''
                 try:
                     text = self.cdp.send('Debugger.getScriptSource', {'scriptId': loc['scriptId']})['scriptSource']
-                    code = text.split('\n')[line][max(0, col - 150):col + 150]
+                    first_line, first_col = self.starts.get(loc['scriptId'], (0, 0))
+                    at = col - first_col if line == first_line else col
+                    code = text.split('\n')[line - first_line][max(0, at - 150):at + 150]
                 except Exception:
                     pass
                 frames.append('%s (%s:%d:%d) %s' % (f.get('functionName') or '<anonymous>',

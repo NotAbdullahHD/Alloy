@@ -324,6 +324,19 @@
       return start;
     }
 
+    // "a.b.top" next to ===, !==, == or != : possibly a window comparison. Only plain dotted
+    // names qualify, so the inserted call cannot land in the wrong place. ref() hands any
+    // non-window back unchanged, so rect.top and friends keep their meaning.
+    function isComparedTop(i) {
+      let k = i - 2;
+      if (!toks[k] || toks[k].t !== 'id') return false;
+      while (isMemberDot(toks[k - 1]) && toks[k - 2] && toks[k - 2].t === 'id') k -= 2;
+      const before = toks[k - 1], after = toks[i + 1];
+      if (NOT_OPERAND.has(toks[k].v) || isMemberDot(before) || isP(before, '#')) return false;
+      if (before && before.t === 'id' && before.v === 'new') return false;
+      return [before, after].some((t) => !!t && t.t === 'p' && /^[!=]==?$/.test(t.v));
+    }
+
     function isMethodDefinition(i) { // name(...) {  -> a definition, not a call
       const p = i + 1;
       return isP(toks[p], '(') && match[p] >= 0 && isP(toks[match[p] + 1], '{');
@@ -346,7 +359,7 @@
           if (start >= 0 && toks[start].v !== 'super') {
             const chain = src.slice(toks[start].s, toks[i - 1].s).replace(/\s+/g, '');
             const tail = chain.split('.').pop().replace(/\[.*$/, '');
-            if (WINDOWISH.has(chain) || WINDOWISH_TAIL.has(tail)) addRef(i - 1);
+            if (WINDOWISH.has(chain) || WINDOWISH_TAIL.has(tail) || isComparedTop(i)) addRef(i - 1);
           }
         } else if (isFreeRef(i, 'top')) rep(t.s, t.e, '$alloy.top');
       } else if (v === 'postMessage') {

@@ -124,6 +124,13 @@ test('private names are never split by a rewrite', () => {
   assert.equal(rewrite('this.#location = 1'), 'this.#location = 1');
 });
 
+test('a window held in any variable still has a virtual top when compared', () => {
+  assert.equal(rewrite('if (r === n.top) break;'), 'if (r === $alloy.ref(n).top) break;');
+  assert.equal(rewrite('x = a.b.top != r'), 'x = $alloy.ref(a.b).top != r');
+  assert.equal(rewrite('el.style.top = v; y = rect.top + 1'), 'el.style.top = v; y = rect.top + 1');
+  assert.equal(rewrite('if (x) f().top === 1'), 'if (x) f().top === 1');
+});
+
 test('fails open on anything it cannot tokenize safely', () => {
   for (const bad of ['foo( location', 'var s = "unterminated location', 'var t = `open ${location', 'x = /unterminated location', 'if (a) { location = 1 ']) {
     assert.equal(rewrite(bad), bad, bad);

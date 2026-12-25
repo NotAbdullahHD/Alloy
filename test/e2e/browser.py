@@ -77,6 +77,8 @@ site_a = site(9001, {
   '/search': lambda h, u: page('<h1 id=t>query=%s</h1>' % parse_qs(u.query).get('q', [''])[0]),
   '/go': (302, {'Location': '/page2'}, ''),
   '/regress': page('<h1 id=t>regress</h1>'),
+  # the consent-manager walk that froze news and game sites (bounded here)
+  '/cmp': page(SHOW + "const n=window;let r=n,i=0;for(;r&&i<50;i++){if(r===n.top)break;r=r.parent}show('steps:'+i)</script>"),
   # "top" keeps the rewriter busy; the hash is of the original bytes
   '/sri.js': (200, {'Content-Type': 'text/javascript'}, SRI_JS),
   '/w.js': (200, {'Content-Type': 'text/javascript'}, "postMessage('worker-ok')"),
@@ -204,6 +206,8 @@ try:
               ev("navigator.serviceWorker.register('/sw.js').then(()=>'registered',e=>e.name)"), 'SecurityError')
         check('history URL built from the proxy origin is accepted',
               ev("(()=>{const w=window;const {location:l}=w;history.replaceState({},'',l.origin+'/kept');return document.URL})()"), A + '/kept')
+
+        go(A + '/cmp', 'steps:'); check('walking parents up to w.top terminates', txt(), 'steps:0')
 
         print('--- stage 3: cookies')
         go(A + '/set', 'set')
