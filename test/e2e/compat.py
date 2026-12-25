@@ -122,7 +122,7 @@ class Recorder:
 
     def add(self, kind, text, key=None, **extra):
         if len(self.events) < 2000:
-            text = scrub(str(text), self.origin)[:2000]
+            text = scrub(str(text), self.origin)[:6000 if kind == 'freeze' else 2000]
             self.events.append(dict(kind=kind, text=text, sig=signature(kind, scrub(key or text, self.origin)), **extra))
 
     def attach(self, ctx, page):
@@ -192,6 +192,8 @@ class Recorder:
         url = real_url(res.url, self.origin, self.frame_url(req))
         if self.is_top_document(req) and not url.startswith((self.origin or '\0') + '/'):
             self.doc_status = res.status
+        if req.resource_type == 'script' and res.status < 300 and 'text/html' in res.headers.get('content-type', ''):
+            self.add('http', 'HTML served where a script was expected: ' + url, url=url, type='script')
         if res.status >= 400:
             self.add('http', '%d %s %s' % (res.status, req.method, url), key='%d %s' % (res.status, url),
                      url=url, status=res.status, type=req.resource_type)
@@ -238,6 +240,52 @@ class Recorder:
                 self.add('loop', 'document requested %d times: %s' % (n, url), key=url)
 
 
+class Debugger:
+    """Attached before navigation, because a busy renderer no longer accepts a new debugger."""
+
+    def __init__(self, ctx, page, origin):
+        self.page, self.origin, self.paused, self.probing = page, origin, [], False
+        self.cdp = ctx.new_cdp_session(page)
+        self.cdp.on('Debugger.paused', self.on_paused)
+        self.cdp.send('Debugger.enable')
+        self.cdp.send('Debugger.setBreakpointsActive', {'active': False})  # ignore "debugger;"
+
+    def on_paused(self, event):
+        if self.probing:
+            self.paused.append(event)
+        else:
+            self.cdp.send('Debugger.resume')
+
+    def frozen_stack(self):
+        """None if the page still answers, otherwise the JavaScript it is busy running."""
+        try:
+            self.page.wait_for_function('1', timeout=8000)
+            return None
+        except Exception:
+            pass
+        frames = []
+        try:
+            self.probing = True
+            self.cdp.send('Debugger.pause')
+            for _ in range(50):
+                if self.paused:
+                    break
+                self.page.wait_for_timeout(100)
+            for f in (self.paused[0]['callFrames'] if self.paused else [])[:12]:
+                loc = f['location']
+                line, col, code = loc['lineNumber'], loc.get('columnNumber', 0), ''
+                try:
+                    text = self.cdp.send('Debugger.getScriptSource', {'scriptId': loc['scriptId']})['scriptSource']
+                    code = text.split('\n')[line][max(0, col - 150):col + 150]
+                except Exception:
+                    pass
+                frames.append('%s (%s:%d:%d) %s' % (f.get('functionName') or '<anonymous>',
+                                                    scrub(f.get('url', ''), self.origin), line + 1, col, code))
+        except Exception as e:
+            frames.append('could not read the stack: ' + str(e).split('\n')[0])
+        return frames or ['no JavaScript was running (renderer busy elsewhere)']
+
+
 def load(browser, url, selector, args, origin=None, shot=None):
     """Load one URL in a clean context. Returns what was seen."""
     ctx = browser.new_context(viewport={'width': 1280, 'height': 800}, locale='en-US',
@@ -248,6 +296,7 @@ def load(browser, url, selector, args, origin=None, shot=None):
     try:
         page = ctx.new_page()
         rec.attach(ctx, page)
+        debugger = Debugger(ctx, page, origin)
         frame = None
         try:
             if origin:
@@ -266,6 +315,14 @@ def load(browser, url, selector, args, origin=None, shot=None):
             out['nav_error'] = scrub(str(e).split('\n')[0], origin)[:400]
         page.wait_for_timeout(int(args.settle * 1000))  # late scripts, lazy requests, redirects
 
+        stuck = debugger.frozen_stack()
+        if stuck:
+            rec.add('freeze', 'page froze. Stack: ' + '  <-  '.join(stuck), key='freeze')
+            out['frozen'] = stuck
+            out['rendered'] = False
+            out['events'], out['signals'] = rec.events, {}
+            out['status'] = rec.doc_status
+            return out  # a frozen tab cannot be inspected; the child process exit cleans up
         # the frame may have been replaced or be mid-navigation
         if origin:
             handle = page.query_selector('#view')
@@ -290,7 +347,8 @@ def load(browser, url, selector, args, origin=None, shot=None):
                 pass
         rec.finish()
     finally:
-        ctx.close()
+        if not out.get('frozen'):
+            ctx.close()
     out['status'] = rec.doc_status
     if rec.doc_status in (403, 429) and not out['rendered']:
         out['blocked'] = True
@@ -313,7 +371,7 @@ def judge(proxy, direct):
     new = [e for e in proxy['events'] if e['sig'] not in known and e['kind'] not in NOISE
            and not (e.get('url') and e['url'].split('?')[0] in dead)]
     kinds = {e['kind'] for e in new}
-    hard = [k for k in ('loop', 'escape', 'crash') if k in kinds]
+    hard = [k for k in ('freeze', 'loop', 'escape', 'crash') if k in kinds]
     if any('TOO_MANY_REDIRECTS' in e['text'] for e in new):
         hard.append('redirect loop')
     if hard:
@@ -379,9 +437,9 @@ def write_report(results, out_dir, args):
         unique = {}
         for e in r['new']:
             unique.setdefault(e['sig'], [e, 0])[1] += 1
-        first = ['engine', 'loop', 'escape', 'leak', 'crash', 'exception', 'console', 'netfail', 'http', 'harness']
+        first = ['freeze', 'engine', 'loop', 'escape', 'leak', 'crash', 'exception', 'console', 'netfail', 'http', 'harness']
         for e, n in sorted(unique.values(), key=lambda x: first.index(x[0]['kind']))[:25]:
-            md.append('- **%s**%s `%s`' % (e['kind'], ' x%d' % n if n > 1 else '', cell(e['text'][:400])))
+            md.append('- **%s**%s `%s`' % (e['kind'], ' x%d' % n if n > 1 else '', cell(e['text'][:5000 if e['kind'] == 'freeze' else 400])))
         if len(unique) > 25:
             md.append('- ... %d more in report.json' % (len(unique) - 25))
     path = os.path.join(out_dir, 'report.md')
@@ -448,6 +506,8 @@ def child(job_file):
             r.update(verdict=verdict, reasons=reasons, new=new, proxy=proxy, direct=direct)
             with open(job_file + '.result', 'w', encoding='utf-8') as f:
                 json.dump(r, f)
+            if proxy.get('frozen') or (direct or {}).get('frozen'):
+                os._exit(0)  # shutting down a frozen tab politely can hang; the driver cleans up
     except Exception:
         traceback.print_exc()
     return 0

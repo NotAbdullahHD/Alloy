@@ -308,7 +308,7 @@ async function viaRelay(e, target, ctxHref) {
       inject = `<script src="${BASE}runtime.js" data-cfg="${encodeURIComponent(JSON.stringify(cfg))}"></script>`;
     }
     out = rewriteHtml(out, target, inject);
-  } else if (out && req.destination === 'script' && status >= 200 && status < 300 && status !== 204 && !/utf-?16|ucs-?2/.test(ct)) {
+  } else if (out && req.destination === 'script' && !req.integrity && status >= 200 && status < 300 && status !== 204 && !/utf-?16|ucs-?2/.test(ct)) {
     // Script files get rewritten, but only for windows: workers have no $alloy.
     if (await isWindowClient(e)) out = await rewriteScript(out);
   }

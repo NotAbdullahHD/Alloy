@@ -9,6 +9,11 @@ const port = Number(process.env.PORT) || 8080;
 
 const server = http.createServer((req, res) => {
   if (dy.handle(req, res)) return;
+  if (req.url.split('?')[0] !== '/') {
+    res.writeHead(404, { 'content-type': 'text/plain' });
+    res.end('not found');
+    return;
+  }
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(fs.readFileSync(path.join(__dirname, 'index.html')));
 });

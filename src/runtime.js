@@ -449,6 +449,14 @@
     });
   }
 
+  // FedCM requests are made by the browser itself and never reach the service worker.
+  if (window.CredentialsContainer) {
+    wrapMethod(CredentialsContainer.prototype, 'get', (orig) => function get(options) {
+      if (options && options.identity) return Promise.reject(new DOMException('FedCM is not available here.', 'NotSupportedError'));
+      return orig.apply(this, arguments);
+    });
+  }
+
   // ---------- code created at run time ----------
 
   const rewriteArg = (v) => (typeof v === 'string' ? AlloyJs.rewrite(v) : v);

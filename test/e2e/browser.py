@@ -1,5 +1,5 @@
 """Real-browser end-to-end test for Alloy (pip install playwright && playwright install chromium)."""
-import json, os, subprocess, threading, time, http.server, socketserver
+import base64, hashlib, json, os, subprocess, threading, time, http.server, socketserver
 from collections import defaultdict
 from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import sync_playwright
@@ -62,6 +62,9 @@ def sse(h, u):
     return ('stream', {'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache'}, gen())
 def reset(h, u): hits.clear(); return (200, {'Content-Type': 'text/plain'}, 'ok')
 
+SRI_JS = "window.sriRan = typeof top;"
+SRI = 'sha384-' + base64.b64encode(hashlib.sha384(SRI_JS.encode()).digest()).decode()
+
 SHOW = "<h1 id=t></h1><script>const show=v=>document.getElementById('t').textContent=v;"
 site_a = site(9001, {
   '/': lambda h, u: page('<h1 id=t>Hello from A</h1><img id=i src="/logo.svg"><a id=l href="page2?x=1">next</a>'
@@ -74,6 +77,8 @@ site_a = site(9001, {
   '/search': lambda h, u: page('<h1 id=t>query=%s</h1>' % parse_qs(u.query).get('q', [''])[0]),
   '/go': (302, {'Location': '/page2'}, ''),
   '/regress': page('<h1 id=t>regress</h1>'),
+  # "top" keeps the rewriter busy; the hash is of the original bytes
+  '/sri.js': (200, {'Content-Type': 'text/javascript'}, SRI_JS),
   '/w.js': (200, {'Content-Type': 'text/javascript'}, "postMessage('worker-ok')"),
   '/meta': page('<meta http-equiv="refresh" content="0;url=%s/"><p>redirecting</p>' % B),
   '/set': page('<h1 id=t>set</h1>', {'Set-Cookie': ['sid=abc; Path=/; HttpOnly', 'theme=dark; Path=/']}),
@@ -190,6 +195,11 @@ try:
                  "const w=new Worker(URL.createObjectURL(new Blob([s])));w.onmessage=e=>ok(e.data)})" % B), 'landed')
         check('new Worker(absolute URL) works',
               ev("new Promise(ok=>{try{const w=new Worker('%s/w.js');w.onmessage=e=>ok(e.data);w.onerror=()=>ok('error')}catch(e){ok(e.name)}})" % A), 'worker-ok')
+        check('a script with an integrity hash still runs',
+              ev("new Promise(ok=>{const s=document.createElement('script');s.integrity='%s';s.src='/sri.js';"
+                 "s.onload=()=>ok(window.sriRan);s.onerror=()=>ok('blocked');document.body.append(s)})" % SRI), 'object')
+        check('FedCM cannot go around the proxy',
+              ev("navigator.credentials.get({identity:{providers:[{configURL:'https://idp.invalid/c.json',clientId:'x'}]}}).then(()=>'ran',e=>e.name)"), 'NotSupportedError')
         check('a site cannot replace the service worker',
               ev("navigator.serviceWorker.register('/sw.js').then(()=>'registered',e=>e.name)"), 'SecurityError')
         check('history URL built from the proxy origin is accepted',
