@@ -170,6 +170,29 @@ function refererFor(req, ctx, t) {
   return full;
 }
 
+// Browsers label every request with where it comes from; servers (Meta's among them) may
+// refuse ones without it. These describe the request as the real site would have made it.
+function siteOf(u) {
+  const labels = u.hostname.split('.');
+  if (/^[\d.]+$|:/.test(u.hostname)) return u.protocol + u.hostname;
+  // no public-suffix list here: "co.uk"-style endings keep three labels
+  const n = labels.length > 2 && /^(?:co|com|net|org|gov|edu|ac)\.[a-z]{2}$/.test(labels.slice(-2).join('.')) ? 3 : 2;
+  return u.protocol + labels.slice(-n).join('.');
+}
+function fetchMetadata(req, ctx, t) {
+  const nav = req.mode === 'navigate';
+  const site = !ctx ? (nav ? 'none' : 'cross-site')
+    : ctx.origin === t.origin ? 'same-origin' : siteOf(ctx) === siteOf(t) ? 'same-site' : 'cross-site';
+  let dest = req.destination || 'empty';
+  // the site's top page lives in an iframe of the app, but to the site it is a document
+  if (dest === 'iframe' && (!ctx || ctx.origin === t.origin)) dest = 'document';
+  const out = { 'sec-fetch-site': site, 'sec-fetch-mode': req.mode, 'sec-fetch-dest': dest };
+  if (nav) out['sec-fetch-user'] = '?1';
+  return out;
+}
+const acceptLanguage = () => (navigator.languages || []).slice(0, 5)
+  .map((l, i) => (i ? l + ';q=' + (1 - i / 10).toFixed(1) : l)).join(',');
+
 // ---------- HTTP cache (Cache API storage, rules in httpcache.js) ----------
 
 const CACHE_NAME = 'alloy-http-1';
@@ -229,7 +252,13 @@ async function viaRelay(e, target, ctxHref) {
     const cookie = jar.header(t);
     if (cookie) headers.cookie = cookie;
   }
-  const referer = refererFor(req, ctx, t);
+  // An address typed into the app comes from the app's own page, not from whatever site the
+  // frame showed before: that site must not appear as where the visit came from.
+  const typed = req.mode === 'navigate' && req.referrer.startsWith(self.location.origin + '/') && !decodeProxied(req.referrer);
+  const from = typed ? null : ctx;
+  if (t.protocol === 'https:' || t.hostname === 'localhost' || t.hostname === '127.0.0.1') Object.assign(headers, fetchMetadata(req, from, t));
+  if (!headers['accept-language'] && acceptLanguage()) headers['accept-language'] = acceptLanguage();
+  const referer = refererFor(req, from, t);
   if (referer) headers.referer = referer;
   if (ctx && (req.method !== 'GET' && req.method !== 'HEAD' || (req.mode === 'cors' && cross))) headers.origin = ctx.origin;
 

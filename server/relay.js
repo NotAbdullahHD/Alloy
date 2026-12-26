@@ -57,6 +57,15 @@ function fail(res, message, code = 200) {
   res.end();
 }
 
+fetch('data:,').catch(() => {}); // loads undici, so its dispatcher exists from the first request
+// Node's fetch always sends "sec-fetch-mode: cors". Put the page's real mode back.
+// Uses undici's global dispatcher; where that is unavailable the header stays "cors".
+function withMode(mode) {
+  const g = globalThis[Symbol.for('undici.globalDispatcher.1')];
+  if (!mode || !g || typeof g.compose !== 'function') return undefined;
+  return g.compose((dispatch) => (o, handler) => dispatch({ ...o, headers: { ...o.headers, 'sec-fetch-mode': mode } }, handler));
+}
+
 async function relay(req, res, opts) {
   try {
     if (req.method !== 'POST') return fail(res, 'relay expects POST', 405);
@@ -75,6 +84,7 @@ async function relay(req, res, opts) {
       headers,
       body: method === 'GET' || method === 'HEAD' || !bodyBuf.length ? undefined : bodyBuf,
       redirect: 'manual',
+      dispatcher: withMode(headers['sec-fetch-mode']),
       signal: AbortSignal.timeout(opts.timeout),
     });
 

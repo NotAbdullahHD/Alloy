@@ -78,10 +78,12 @@ site_a = site(9001, {
   '/search': lambda h, u: page('<h1 id=t>query=%s</h1>' % parse_qs(u.query).get('q', [''])[0]),
   '/go': (302, {'Location': '/page2'}, ''),
   '/regress': page('<h1 id=t>regress</h1>'),
+  '/fetchmeta': lambda h, u: (200, {'Content-Type': 'text/html', 'Cache-Control': 'no-store'}, '<h1 id=t>%s</h1>' % '|'.join(
+      h.headers.get(k) or '-' for k in ('Sec-Fetch-Site', 'Sec-Fetch-Mode', 'Sec-Fetch-Dest'))),
   '/staticframe': page(SHOW + "</script><iframe></iframe><script>frames[0].fetch('/who.js').then(r=>r.text()).then(x=>show(x),()=>show('error'))</script>"),
-  # a browser sends Sec-Fetch-Dest, the relay never does
-  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if h.headers.get('Sec-Fetch-Dest') else 'relayed')),
-  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if h.headers.get('Sec-Fetch-Dest') else 'relayed'),
+  # a browser offers brotli encoding, the Node relay does not
+  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if 'br' in (h.headers.get('Accept-Encoding') or '') else 'relayed')),
+  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if 'br' in (h.headers.get('Accept-Encoding') or '') else 'relayed'),
   # the consent-manager walk that froze news and game sites (bounded here)
   '/cmp': page(SHOW + "const n=window;let r=n,i=0;for(;r&&i<50;i++){if(r===n.top)break;r=r.parent}show('steps:'+i)</script>"),
   # "top" keeps the rewriter busy; the hash is of the original bytes
@@ -135,8 +137,8 @@ document.body.insertAdjacentHTML('beforeend', `<button id=ob onclick="location.h
 </script>""" % {'B': B}),
 })
 site_b = site(9002, {
-  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if h.headers.get('Sec-Fetch-Dest') else 'relayed')),
-  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if h.headers.get('Sec-Fetch-Dest') else 'relayed'),
+  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if 'br' in (h.headers.get('Accept-Encoding') or '') else 'relayed')),
+  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if 'br' in (h.headers.get('Accept-Encoding') or '') else 'relayed'),
   '/': lambda h, u: page('<h1 id=t>Hello from B</h1><a id=back href="%s/">back</a>' % A),
   '/echo-cookie': echo,
   '/redir': (302, {'Location': '/landed', 'Access-Control-Allow-Origin': '*'}, ''),
@@ -280,6 +282,12 @@ try:
             check('script //host', ev("new Promise(ok=>{const s=document.createElement('script');s.src='%s/s.js';s.onload=()=>ok(window.sjs);s.onerror=()=>ok('error');document.body.append(s)})" % rel), 'https')
             ev("navigator.sendBeacon('%s/beacon','x')" % rel); time.sleep(1.5)
             check('sendBeacon //host arrives', len(beacons), 1)
+
+        go(A + '/fetchmeta', 'navigate'); check('a page load is labelled like a real one', txt(), 'none|navigate|document')
+        go(B + '/', 'from B'); go(A + '/fetchmeta', 'navigate')
+        check('a typed address does not look like it came from the last site', txt(), 'none|navigate|document')
+        check('...and so is a same-origin fetch',
+              ev("fetch('/fetchmeta',{method:'POST',body:'x'}).then(r=>r.text())"), '<h1 id=t>same-origin|cors|empty</h1>')
 
         print('--- stage 3: cookies')
         go(A + '/set', 'set')
