@@ -66,6 +66,17 @@ function withMode(mode) {
   return g.compose((dispatch) => (o, handler) => dispatch({ ...o, headers: { ...o.headers, 'sec-fetch-mode': mode } }, handler));
 }
 
+// Which of the browser-style request labels to leave out, to find what a site objects to.
+function trimLabels(headers, mode) {
+  const meta = () => { for (const k of Object.keys(headers)) if (k.startsWith('sec-fetch-')) delete headers[k]; };
+  const lang = () => { delete headers['accept-language']; };
+  if (mode === 'old') { meta(); lang(); }
+  if (mode === 'no-language') lang();
+  if (mode === 'no-sec-fetch') meta();
+  if (mode === 'not-on-page-loads' && headers['sec-fetch-mode'] === 'navigate') meta();
+  if (mode === 'only-same-origin-api' && !(headers['sec-fetch-dest'] === 'empty' && headers['sec-fetch-site'] === 'same-origin')) meta();
+}
+
 async function relay(req, res, opts) {
   try {
     if (req.method !== 'POST') return fail(res, 'relay expects POST', 405);
@@ -78,10 +89,7 @@ async function relay(req, res, opts) {
     const headers = {};
     for (const [k, v] of Object.entries(inHeaders)) if (!STRIP_REQ.has(k.toLowerCase())) headers[k] = v;
 
-    // for comparing: send requests the way Alloy did before it added these labels
-    if (process.env.ALLOY_NO_FETCH_METADATA === '1') {
-      for (const k of Object.keys(headers)) if (k.startsWith('sec-fetch-') || k === 'accept-language') delete headers[k];
-    }
+    trimLabels(headers, process.env.ALLOY_HEADER_MODE); // experiments only, see test/e2e/headers.py
 
     const bodyBuf = await readBody(req);
     const upstream = await fetch(target, {

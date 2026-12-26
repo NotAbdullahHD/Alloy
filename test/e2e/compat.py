@@ -44,7 +44,7 @@ SITES = [
     ('reddit',            'social',    'https://www.reddit.com/', 'shreddit-app, #siteTable'),
     ('x',                 'social',    'https://x.com/', '#react-root main, [data-testid=loginButton]'),
     ('discord',           'social',    'https://discord.com/login', 'input[name=email]'),
-    ('instagram',         'social',    'https://www.instagram.com/', 'input[name=username], main'),
+    ('instagram',         'social',    'https://www.instagram.com/', 'input[name=username], input[name=email], main'),
     ('tiktok',            'social',    'https://www.tiktok.com/explore', '#app, #main-content-explore_page'),
     ('bbc',               'news',      'https://www.bbc.com/news', 'main h2'),
     ('cnn',               'news',      'https://edition.cnn.com/', '.container__headline, h2'),
@@ -591,7 +591,7 @@ def main():
     shutil.rmtree(shots, ignore_errors=True)
     os.makedirs(shots, exist_ok=True)
     if args.old_headers:
-        os.environ['ALLOY_NO_FETCH_METADATA'] = '1'  # inherited by the demo server
+        os.environ['ALLOY_HEADER_MODE'] = 'old'  # inherited by the demo server
     server, origin = start_server(os.path.join(args.out, 'server.log'))
     results = []
     try:
