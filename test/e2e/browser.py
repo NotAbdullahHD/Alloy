@@ -77,6 +77,10 @@ site_a = site(9001, {
   '/search': lambda h, u: page('<h1 id=t>query=%s</h1>' % parse_qs(u.query).get('q', [''])[0]),
   '/go': (302, {'Location': '/page2'}, ''),
   '/regress': page('<h1 id=t>regress</h1>'),
+  '/staticframe': page(SHOW + "</script><iframe></iframe><script>frames[0].fetch('/who.js').then(r=>r.text()).then(x=>show(x),()=>show('error'))</script>"),
+  # a browser sends Sec-Fetch-Dest, the relay never does
+  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if h.headers.get('Sec-Fetch-Dest') else 'relayed')),
+  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if h.headers.get('Sec-Fetch-Dest') else 'relayed'),
   # the consent-manager walk that froze news and game sites (bounded here)
   '/cmp': page(SHOW + "const n=window;let r=n,i=0;for(;r&&i<50;i++){if(r===n.top)break;r=r.parent}show('steps:'+i)</script>"),
   # "top" keeps the rewriter busy; the hash is of the original bytes
@@ -130,6 +134,8 @@ document.body.insertAdjacentHTML('beforeend', `<button id=ob onclick="location.h
 </script>""" % {'B': B}),
 })
 site_b = site(9002, {
+  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if h.headers.get('Sec-Fetch-Dest') else 'relayed')),
+  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if h.headers.get('Sec-Fetch-Dest') else 'relayed'),
   '/': lambda h, u: page('<h1 id=t>Hello from B</h1><a id=back href="%s/">back</a>' % A),
   '/echo-cookie': echo,
   '/redir': (302, {'Location': '/landed', 'Access-Control-Allow-Origin': '*'}, ''),
@@ -215,12 +221,36 @@ try:
         check('...and writing a part keeps it proxied',
               ev("(()=>{const a=document.createElement('a');a.href='%s/one';a.pathname='/two';return [a.href,a.getAttribute('href').includes('/alloy/~/')]})()" % B),
               [B + '/two', True])
+        print('--- blank frames must not go around the proxy')
+        makes = {'about:blank': "document.body.append(f)", 'javascript:': "f.src='javascript:void 0';document.body.append(f)",
+                 'document.write': "document.body.append(f);const x=f.contentDocument;x.open();x.write('<body></body>');x.close()",
+                 'innerHTML': "const b=document.createElement('div');document.body.append(b);b.innerHTML='<iframe></iframe>';f=b.firstChild",
+                 'nested': "document.body.append(f);const inner=f.contentDocument.createElement('iframe');f.contentDocument.body.append(inner);f=inner"}
+        for how, make in makes.items():
+            frame = "let f=document.createElement('iframe');%s;const w=f.contentWindow,d=f.contentDocument;" % make
+            script = lambda url: ev("new Promise(ok=>{window.dep='';%sconst s=d.createElement('script');s.src='%s';"
+                                    "s.onload=()=>ok(window.dep||window.top.dep||w.parent.dep);s.onerror=()=>ok('error');d.body.append(s)})" % (frame, url))
+            fetched = lambda url: ev("(()=>{window.dep='';%sreturn w.fetch('%s').then(r=>r.text(),e=>'error')})()" % (frame, url))
+            if how != 'nested':
+                check('%s: script by full URL' % how, script(B + '/who.js'), 'relayed')
+                check('%s: script by path' % how, script('/who.js'), 'relayed')
+            check('%s: fetch' % how, fetched(B + '/who'), 'relayed')
+        loaded = lambda setup, expr: ev("new Promise(ok=>{const f=document.createElement('iframe');%s;f.onload=()=>{const w=f.contentWindow;ok(%s)};document.body.append(f)})" % (setup, expr))
+        check('a srcdoc frame keeps its own service worker control',
+              loaded("f.srcdoc='<p>x</p>'", "!!w.navigator.serviceWorker.controller"), True)
+        check('a frame with a real page is left alone',
+              loaded("f.src='/_/frame'", "[w.fetch===window.fetch,!!w.document.querySelector('meta[http-equiv]')]"), [False, False])
+        check('a request nobody hooks is blocked, not leaked',
+              ev("new Promise(ok=>{const f=document.createElement('iframe');document.body.append(f);const d=f.contentDocument;"
+                 "d.addEventListener('securitypolicyviolation',()=>ok('blocked'));d.body.innerHTML='<img src=\"%s/x.png\">';setTimeout(()=>ok('sent'),1500)})" % B), 'blocked')
         check('a site cannot replace the service worker',
               ev("navigator.serviceWorker.register('/sw.js').then(()=>'registered',e=>e.name)"), 'SecurityError')
         check('history URL built from the proxy origin is accepted',
               ev("(()=>{const w=window;const {location:l}=w;history.replaceState({},'',l.origin+'/kept');return document.URL})()"), A + '/kept')
 
         go(A + '/cmp', 'steps:'); check('walking parents up to w.top terminates', txt(), 'steps:0')
+
+        go(A + '/staticframe', 'parent.dep'); check('empty frame in the page markup, used by number', 'relayed' in txt(), True)
 
         print('--- stage 3: cookies')
         go(A + '/set', 'set')

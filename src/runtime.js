@@ -481,6 +481,112 @@
     });
   }
 
+  // ---------- blank frames ----------
+
+  // The browser never shows the service worker anything an about:blank frame requests, so
+  // left alone it talks to real sites directly. Each one is (1) locked with a CSP so that
+  // nothing can leave except through this origin, then (2) has its requests made for it by
+  // this (controlled) document.
+  const adopted = new WeakSet();
+  const LOCK = "default-src 'self' blob: data: 'unsafe-inline' 'unsafe-eval'; form-action 'self'";
+  const parentFetch = window.fetch.bind(window);
+
+  function adopt(w) {
+    let d;
+    try {
+      d = w.document;
+      if (adopted.has(d)) return;
+      // A frame still waiting for its real page (src or srcdoc) is left untouched: that
+      // page is controlled and brings its own setup, and the window object may be reused.
+      const fe = w.frameElement;
+      if (fe && d.URL === 'about:blank' && (fe.hasAttribute('srcdoc')
+        || !/^\s*(?:$|about:|javascript:)/i.test(fe.getAttribute('src') || ''))) return;
+      if (w.navigator.serviceWorker.controller) return;
+    } catch (e) { return; } // cross-origin: it is a proxied document with its own runtime
+    if (!d.documentElement) return;
+    adopted.add(d);
+
+    const meta = d.createElement('meta');
+    meta.httpEquiv = 'Content-Security-Policy';
+    meta.content = LOCK;
+    (d.head || d.documentElement.appendChild(d.createElement('head'))).prepend(meta);
+
+    for (const k of ['fetch', 'XMLHttpRequest', 'WebSocket', 'EventSource', 'Request']) {
+      try { w[k] = k === 'fetch' ? parentFetch : window[k]; } catch (e) { /* read-only */ }
+    }
+    try { w.navigator.sendBeacon = navigator.sendBeacon.bind(navigator); } catch (e) { /* read-only */ }
+
+    // <script src>, <img src>, stylesheets: fetch here, hand the frame a local copy.
+    const viaParent = (el, v, apply) => {
+      let u;
+      try { u = toReal(new URL(String(v), realHref())); } catch (e) { apply(v); return; }
+      if (isProxied(u)) u = new URL(unproxy(u.href));
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') { apply(v); return; }
+      parentFetch(AlloyCodec.encode(u.href, base))
+        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+        .then((b) => apply(w.URL.createObjectURL(b)),
+          () => el.dispatchEvent(new w.Event('error')));
+    };
+    const loaders = new Map();
+    for (const [ctor, prop] of [['HTMLScriptElement', 'src'], ['HTMLImageElement', 'src'], ['HTMLLinkElement', 'href']]) {
+      const proto = w[ctor].prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, prop);
+      loaders.set(proto, [prop, desc.set]);
+      Object.defineProperty(proto, prop, { ...desc, set(v) { viaParent(this, v, (x) => desc.set.call(this, x)); } });
+    }
+    // Frames, links and forms navigate, which the service worker does see once the URL is proxied.
+    for (const [ctor, prop] of [['HTMLIFrameElement', 'src'], ['HTMLAnchorElement', 'href'], ['HTMLFormElement', 'action']]) {
+      const proto = w[ctor].prototype;
+      const desc = Object.getOwnPropertyDescriptor(proto, prop);
+      loaders.set(proto, [prop, desc.set, true]);
+      Object.defineProperty(proto, prop, { ...desc, set(v) { desc.set.call(this, mapUrlValue(v)); } });
+    }
+    const setAttr = w.Element.prototype.setAttribute;
+    w.Element.prototype.setAttribute = function setAttribute(name, value) {
+      const hook = loaders.get(Object.getPrototypeOf(this));
+      if (hook && String(name).toLowerCase() === hook[0]) { this[hook[0]] = value; return undefined; }
+      return setAttr.apply(this, arguments);
+    };
+
+    watchFrames(w); // frames inside this frame
+  }
+
+  function adoptFrames(d) {
+    for (const tag of ['iframe', 'frame']) {
+      const list = d.getElementsByTagName(tag);
+      for (let i = 0; i < list.length; i++) if (list[i].contentWindow) adopt(list[i].contentWindow);
+    }
+  }
+
+  // Adopt a frame the moment the page can first touch it.
+  function watchFrames(w) {
+    for (const ctor of ['HTMLIFrameElement', 'HTMLFrameElement']) {
+      const proto = w[ctor] && w[ctor].prototype;
+      if (!proto) continue;
+      wrapAccessor(proto, 'contentWindow', { get(g) { const c = g.call(this); if (c) adopt(c); return c; } });
+      wrapAccessor(proto, 'contentDocument', { get(g) { const c = g.call(this); if (c && c.defaultView) adopt(c.defaultView); return c; } });
+    }
+    // insertion also creates window.frames[i], which no getter above sees
+    const after = (orig) => function (...args) {
+      const r = orig.apply(this, args);
+      adoptFrames(this.ownerDocument || this);
+      return r;
+    };
+    for (const [ctor, names] of [['Node', ['appendChild', 'insertBefore', 'replaceChild']],
+      ['Element', ['append', 'prepend', 'before', 'after', 'replaceWith', 'replaceChildren', 'insertAdjacentHTML', 'insertAdjacentElement']]]) {
+      for (const name of names) wrapMethod(w[ctor].prototype, name, after);
+    }
+    wrapAccessor(w.Element.prototype, 'innerHTML', { set(v, set) { set.call(this, v); adoptFrames(this.ownerDocument); } });
+  }
+  watchFrames(window);
+  // frames in the page's own markup: caught as the parser adds them, before its next script
+  new MutationObserver(() => adoptFrames(document)).observe(document, { childList: true, subtree: true });
+  wrapMethod(window, 'open', (orig) => function open() {
+    const child = orig.apply(this, arguments);
+    if (child) adopt(child);
+    return child;
+  });
+
   // ---------- code created at run time ----------
 
   const rewriteArg = (v) => (typeof v === 'string' ? AlloyJs.rewrite(v) : v);
