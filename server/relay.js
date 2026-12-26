@@ -78,6 +78,11 @@ async function relay(req, res, opts) {
     const headers = {};
     for (const [k, v] of Object.entries(inHeaders)) if (!STRIP_REQ.has(k.toLowerCase())) headers[k] = v;
 
+    // for comparing: send requests the way Alloy did before it added these labels
+    if (process.env.ALLOY_NO_FETCH_METADATA === '1') {
+      for (const k of Object.keys(headers)) if (k.startsWith('sec-fetch-') || k === 'accept-language') delete headers[k];
+    }
+
     const bodyBuf = await readBody(req);
     const upstream = await fetch(target, {
       method,

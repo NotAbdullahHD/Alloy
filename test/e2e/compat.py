@@ -571,6 +571,7 @@ def main():
     ap.add_argument('--out', default=os.path.join(ROOT, 'compat-report'))
     ap.add_argument('--site-limit', type=float, default=240, help='hard limit in seconds for one site')
     ap.add_argument('--child', help=argparse.SUPPRESS)
+    ap.add_argument('--old-headers', action='store_true', help='relay without Sec-Fetch-* and Accept-Language, to compare')
     args = ap.parse_args()
     if args.child:
         return child(args.child)
@@ -589,6 +590,8 @@ def main():
     shots = os.path.join(args.out, 'screenshots')
     shutil.rmtree(shots, ignore_errors=True)
     os.makedirs(shots, exist_ok=True)
+    if args.old_headers:
+        os.environ['ALLOY_NO_FETCH_METADATA'] = '1'  # inherited by the demo server
     server, origin = start_server(os.path.join(args.out, 'server.log'))
     results = []
     try:
