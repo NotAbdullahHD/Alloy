@@ -124,6 +124,12 @@ async function handle(e) {
       return Response.redirect(self.location.origin + AlloyCodec.encode(target, BASE), 307);
     }
   }
+  // "//host/x" in page code resolves against the proxy's own scheme, which is http on a local
+  // server. An https page can never load plain http anyway, so upgrade what it asks for.
+  // Navigations are left alone: a link to an http site is legitimate.
+  if (req.mode !== 'navigate' && ctx && ctx.startsWith('https:') && target.startsWith('http:')) {
+    target = 'https:' + target.slice(5);
+  }
   return viaRelay(e, target, ctx);
 }
 

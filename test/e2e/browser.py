@@ -1,4 +1,5 @@
 """Real-browser end-to-end test for Alloy (pip install playwright && playwright install chromium)."""
+import shutil, ssl, tempfile
 import base64, hashlib, json, os, subprocess, threading, time, http.server, socketserver
 from collections import defaultdict
 from urllib.parse import urlparse, parse_qs
@@ -146,8 +147,25 @@ site_b = site(9002, {
   '/child': page("<script>parent.postMessage('hi from child','%s')</script>" % A),
 })
 
+# an https site, to check that "//host" requests from it stay on https (needs openssl)
+TLS = 'https://127.0.0.1:9443'
+beacons = []
+def beacon_route(h, u):
+    beacons.append(1); return (200, {'Content-Type': 'text/plain'}, 'ok')
+tls_ok = bool(shutil.which('openssl'))
+if tls_ok:
+    d = tempfile.mkdtemp(); crt, key = os.path.join(d, 'c.pem'), os.path.join(d, 'k.pem')
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1',
+                    '-keyout', key, '-out', crt], check=True, capture_output=True)
+    tls = site(9443, {'/': page('<h1 id=t>secure</h1>'), '/beacon': beacon_route,
+                      '/scheme': (200, {'Content-Type': 'text/plain'}, 'https'),
+                      '/s.js': (200, {'Content-Type': 'text/javascript'}, "window.sjs='https'")})
+    sc = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); sc.load_cert_chain(crt, key)
+    tls.socket = sc.wrap_socket(tls.socket, server_side=True)
+
 wsup = subprocess.Popen(['node', 'test/e2e/ws-echo.js', '9003'], stdout=subprocess.DEVNULL)
-env = dict(os.environ, ALLOY_ALLOW_PRIVATE='1', PORT='8080')
+env = dict(os.environ, ALLOY_ALLOW_PRIVATE='1', PORT='8080',
+           NODE_TLS_REJECT_UNAUTHORIZED='0')  # test certificate is self-signed
 srv = subprocess.Popen(['node', 'demo/server.js'], env=env); time.sleep(1)
 fails = []
 def check(name, got, want):
@@ -251,6 +269,17 @@ try:
         go(A + '/cmp', 'steps:'); check('walking parents up to w.top terminates', txt(), 'steps:0')
 
         go(A + '/staticframe', 'parent.dep'); check('empty frame in the page markup, used by number', 'relayed' in txt(), True)
+
+        if tls_ok:
+            print('--- "//" requests from an https page')
+            go(TLS + '/', 'secure')
+            rel = TLS[len('https:'):]
+            for how, url in (('//host', rel), ('http://host', 'http:' + rel)):
+                check('fetch %s is upgraded' % how, ev("fetch('%s/scheme').then(r=>r.text(),()=>'error')" % url), 'https')
+            check('XHR //host', ev("new Promise(ok=>{const x=new XMLHttpRequest();x.open('GET','%s/scheme');x.onloadend=()=>ok(x.responseText);x.send()})" % rel), 'https')
+            check('script //host', ev("new Promise(ok=>{const s=document.createElement('script');s.src='%s/s.js';s.onload=()=>ok(window.sjs);s.onerror=()=>ok('error');document.body.append(s)})" % rel), 'https')
+            ev("navigator.sendBeacon('%s/beacon','x')" % rel); time.sleep(1.5)
+            check('sendBeacon //host arrives', len(beacons), 1)
 
         print('--- stage 3: cookies')
         go(A + '/set', 'set')
