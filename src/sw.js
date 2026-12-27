@@ -188,7 +188,9 @@ function fetchMetadata(req, ctx, t) {
   if (dest === 'iframe' && (!ctx || ctx.origin === t.origin)) dest = 'document';
   const out = { 'sec-fetch-site': site, 'sec-fetch-mode': req.mode, 'sec-fetch-dest': dest };
   if (nav) out['sec-fetch-user'] = '?1';
-  return out;
+  // Only page loads and API calls carry the labels: with them on scripts too, PyPI's ad host
+  // answers 403, and without them on page loads Instagram serves "Page isn't available".
+  return nav || dest === 'empty' ? out : {};
 }
 const acceptLanguage = () => (navigator.languages || []).slice(0, 5)
   .map((l, i) => (i ? l + ';q=' + (1 - i / 10).toFixed(1) : l)).join(',');

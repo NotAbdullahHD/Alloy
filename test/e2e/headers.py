@@ -7,7 +7,7 @@ import argparse, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-MODES = ['all', 'old', 'no-language', 'no-sec-fetch', 'not-on-page-loads', 'only-same-origin-api', 'skip-subresources']
+MODES = ['all', 'old', 'no-language', 'no-sec-fetch', 'not-on-page-loads', 'only-same-origin-api']
 
 
 def summary(site):
