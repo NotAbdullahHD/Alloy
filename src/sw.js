@@ -119,8 +119,9 @@ async function handle(e) {
     }
     // Same-origin request from a proxied page (e.g. "/img.png") -> real origin.
     target = same ? new URL(url.pathname + url.search, ctx).href : req.url;
-    // A frame navigating to an unprefixed path would lose its context: put the prefix back.
-    if (same && req.mode === 'navigate') {
+    // A frame or worker loading an unprefixed path would lose its context (a worker's own URL
+    // is what its requests are resolved against): put the prefix back.
+    if (same && (req.mode === 'navigate' || /^(?:shared)?worker$/.test(req.destination))) {
       return Response.redirect(self.location.origin + AlloyCodec.encode(target, BASE), 307);
     }
   }
@@ -345,26 +346,49 @@ async function viaRelay(e, target, ctxHref) {
       inject = `<script src="${BASE}runtime.js" data-cfg="${encodeURIComponent(JSON.stringify(cfg))}"></script>`;
     }
     out = rewriteHtml(out, target, inject);
-  } else if (out && req.destination === 'script' && !req.integrity && status >= 200 && status < 300 && status !== 204 && !/utf-?16|ucs-?2/.test(ct)) {
-    // Script files get rewritten, but only for windows: workers have no $alloy.
-    if (await isWindowClient(e)) out = await rewriteScript(out);
+  } else if (out && /^(?:script|worker|sharedworker)$/.test(req.destination) && !req.integrity && status >= 200 && status < 300 && status !== 204 && !/utf-?16|ucs-?2/.test(ct)) {
+    const kind = req.destination === 'script' ? await clientKind(e) : 'worker';
+    if (kind) out = await rewriteScript(out, kind === 'worker');
   }
   return new Response(out, { status, statusText, headers: headersOut });
 }
 
-async function isWindowClient(e) {
-  if (!e.clientId) return false;
+// Who asked for a script: 'window', 'worker' (one loaded through the proxy) or null.
+// blob: and data: workers are left alone: they have no address to take a location from.
+async function clientKind(e) {
+  if (!e.clientId) return null;
   const c = await Promise.race([self.clients.get(e.clientId), new Promise((r) => setTimeout(r, 300))]);
-  return !!c && c.type === 'window';
+  if (!c) return null;
+  if (c.type === 'window') return 'window';
+  return decodeProxied(c.url) ? 'worker' : null;
+}
+
+let workerRuntime = null;
+function getWorkerRuntime() {
+  if (!workerRuntime) {
+    workerRuntime = fetch(BASE + 'worker.js').then(async (r) => {
+      if (!r.ok) throw new Error('worker runtime unavailable');
+      return toLatin1(new Uint8Array(await r.arrayBuffer()));
+    });
+    workerRuntime.catch(() => { workerRuntime = null; });
+  }
+  return workerRuntime;
 }
 
 // Scripts are rewritten whole (the rewriter needs complete tokens); bytes pass through as latin1.
-async function rewriteScript(body) {
+async function rewriteScript(body, inWorker) {
   const bytes = new Uint8Array(await new Response(body).arrayBuffer());
   if (bytes.length > 8 * 1024 * 1024) return bytes;
   const src = toLatin1(bytes);
-  const res = AlloyJs.rewrite(src);
-  return res === src ? bytes : toBytes(res);
+  let res = AlloyJs.rewrite(src, { worker: inWorker });
+  if (res === src) return bytes;
+  if (inWorker) {
+    // the runtime goes first, without switching off a "use strict" the script starts with
+    res = res.replace(/^\xEF\xBB\xBF/, '');
+    const strict = /^(?:\s|\/\/[^\n]*\n|\/\*[\s\S]*?\*\/)*(["'])use strict\1/.test(res);
+    res = (strict ? "'use strict';" : '') + (await getWorkerRuntime()) + res;
+  }
+  return toBytes(res);
 }
 
 // bytes <-> latin1 string (1 char per byte), so untouched bytes survive exactly

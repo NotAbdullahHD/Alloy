@@ -88,6 +88,8 @@ site_a = site(9001, {
   '/cmp': page(SHOW + "const n=window;let r=n,i=0;for(;r&&i<50;i++){if(r===n.top)break;r=r.parent}show('steps:'+i)</script>"),
   # "top" keeps the rewriter busy; the hash is of the original bytes
   '/sri.js': (200, {'Content-Type': 'text/javascript'}, SRI_JS),
+  '/lw.js': (200, {'Content-Type': 'text/javascript'}, "'use strict';\nimportScripts('/lw-dep.js');\nconst {location: l} = self;\npostMessage([location.host, self['location'].host, l.host, dep].join(' '))"),
+  '/lw-dep.js': (200, {'Content-Type': 'text/javascript'}, "self.dep = location.host"),
   '/w.js': (200, {'Content-Type': 'text/javascript'}, "postMessage('worker-ok')"),
   '/meta': page('<meta http-equiv="refresh" content="0;url=%s/"><p>redirecting</p>' % B),
   '/set': page('<h1 id=t>set</h1>', {'Set-Cookie': ['sid=abc; Path=/; HttpOnly', 'theme=dark; Path=/']}),
@@ -223,6 +225,10 @@ try:
                  "const w=new Worker(URL.createObjectURL(new Blob([s])));w.onmessage=e=>ok(e.data)})" % B), 'landed')
         check('new Worker(absolute URL) works',
               ev("new Promise(ok=>{try{const w=new Worker('%s/w.js');w.onmessage=e=>ok(e.data);w.onerror=()=>ok('error')}catch(e){ok(e.name)}})" % A), 'worker-ok')
+        check('a worker sees the real location, in imported scripts too',
+              ev("new Promise(ok=>{const w=new Worker('/lw.js');w.onmessage=e=>ok(e.data);w.onerror=e=>ok('error '+e.message)})"), ' '.join([A.split('//')[1]] * 4))
+        check('a page reads it through brackets and destructuring',
+              ev("new Promise(ok=>{const s=document.createElement('script');s.textContent=\"const {location:l}=window;window.got=[window['location'].host,l.host].join(' ')\";document.body.append(s);ok(window.got)})"), ' '.join([A.split('//')[1]] * 2))
         check('a script with an integrity hash still runs',
               ev("new Promise(ok=>{const s=document.createElement('script');s.integrity='%s';s.src='/sri.js';"
                  "s.onload=()=>ok(window.sriRan);s.onerror=()=>ok('blocked');document.body.append(s)})" % SRI), 'object')

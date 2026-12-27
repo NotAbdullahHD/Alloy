@@ -390,6 +390,13 @@
     return x;
   }
 
+  // const { location } = X  ->  ... = $alloy.win(X). Only a window (or document) is wrapped.
+  function win(x) {
+    const a = ref(x);
+    if (a === x) return x;
+    return new Proxy(Object.create(null), { get: (t, p) => (p === 'location' || p === 'top' ? a[p] : x[p]) });
+  }
+
   // X.postMessage(...) -> $alloy.pm(X, ...). Runs in the *caller's* realm, so the browser
   // records the real sender as event.source.
   function pm(target) {
@@ -407,7 +414,7 @@
   Object.defineProperties(api, {
     location: { get: () => fakeLocation, set: (v) => navigate(v, false), enumerable: true, configurable: true },
     top: { get: proxiedTop, set: () => {}, enumerable: true, configurable: true },
-    ref: { value: ref }, pm: { value: pm },
+    ref: { value: ref }, win: { value: win }, pm: { value: pm },
     js: { value: (s) => (typeof s === 'string' ? AlloyJs.rewrite(s) : s) },
     realHref: { value: realHref }, realOrigin: { value: realOrigin },
     encode: { value: (u) => AlloyCodec.encode(u, base) }, base: { value: base },

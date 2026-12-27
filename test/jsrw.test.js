@@ -15,6 +15,7 @@ function run(code) {
     ref: (x) => (x === G || x === sandbox.document ? shim : x),
     get location() { return shim.location; },
     get top() { return shim.top; },
+    win: (x) => (x === G || x === sandbox.document ? shim : x),
     pm: (t, ...a) => { calls.push([t === G ? 'win' : (t && t.name) || typeof t, ...a]); return 'pm'; },
     js: (s) => (typeof s === 'string' ? rewrite(s) : s),
   };
@@ -157,4 +158,30 @@ test('speed: a few MB of mixed code', () => {
   console.log(`      (${(big.length / 1e6).toFixed(1)} MB rewritten in ${ms} ms)`);
   assert.ok(out.length > big.length);
   assert.ok(ms < 20000, 'too slow: ' + ms);
+});
+
+test('bracket access to location goes through the runtime', () => {
+  for (const c of ["window['location'].href", 'self["location"].href', "document?.['location'].href"]) assert.equal(both(c).proxied, 'FAKE', c);
+  assert.equal(both("window['top']").proxied, 'FAKE_TOP');
+  for (const c of ["var o={location:1}; o['location']", "var a=['location']; a[0]", "var r; for (const k of ['location']) r=k; r",
+    "var r; if (1) ['location'].forEach((k) => { r = k }); r", "var o={top:2}; o['top']"]) {
+    assert.equal(both(c).proxied, both(c).native, c);
+  }
+});
+
+test('destructuring location out of a window gets the proxied one', () => {
+  for (const c of ['const {location} = window; location.href', 'let {location: l} = self; l.href', 'var {location} = document; location.href',
+    'var location; ({location} = window); location.href']) assert.equal(both(c).proxied, 'FAKE', c);
+  for (const c of ['const {location} = {location: "mine"}; location', 'const o={top:3}; const {top} = o; top']) {
+    assert.equal(both(c).proxied, both(c).native, c);
+  }
+});
+
+test('worker code keeps its own postMessage', () => {
+  const src = 'postMessage(location.href); self.postMessage(1)';
+  assert.equal(rewrite(src, { worker: true }), 'postMessage($alloy.location.href); self.postMessage(1)');
+});
+
+test('renaming location while destructuring does not hide the global one', () => {
+  assert.equal(both('const {location: l} = window; location.href').proxied, 'FAKE');
 });

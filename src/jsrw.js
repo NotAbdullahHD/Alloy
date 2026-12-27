@@ -12,7 +12,8 @@
  *
  *   location            -> $alloy.location
  *   top                 -> $alloy.top                 (free identifier)
- *   X.location          -> $alloy.ref(X).location
+ *   X.location          -> $alloy.ref(X).location     (also X['location'])
+ *   {location} = window -> {location} = $alloy.win(window)
  *   W.top               -> $alloy.ref(W).top          (when W looks like a window)
  *   X.postMessage(a,b)  -> $alloy.pm(X, a, b)
  *   eval(code)          -> eval($alloy.js(code))      (stays a direct eval)
@@ -170,7 +171,9 @@
 
   // ---------- rewriting ----------
 
-  function rewrite(src) {
+  // opts.worker: the code runs in a worker, where there is no window and no cross-frame messaging.
+  function rewrite(src, opts) {
+    const inWorker = !!(opts && opts.worker);
     if (typeof src !== 'string' || src.length < 3 || !HOT.test(src) || src.indexOf('$alloy.') >= 0) return src;
     let tk;
     try { tk = tokenize(src); } catch (e) { return src; }
@@ -246,6 +249,11 @@
       if (prev && prev.t === 'id' && DECL_KW.has(prev.v)) return true;
       if (isP(prev, '(') && toks[i - 2] && toks[i - 2].v === 'catch') return true;
       if (isP(next, '=>')) return true;
+      // "{ location: x }" names a property; x is what gets declared, not location
+      if (isP(next, ':') && (isP(prev, '{') || isP(prev, ','))) {
+        const o = enclosingOpener(i);
+        if (o >= 0 && toks[o].v === '{') return false;
+      }
       let j = i;
       for (let depth = 0; depth < 8; depth++) {
         const o = enclosingOpener(j);
@@ -342,8 +350,56 @@
       return isP(toks[p], '(') && match[p] >= 0 && isP(toks[match[p] + 1], '{');
     }
 
+    // const { location } = window  ->  const { location } = $alloy.win(window)
+    for (let o = 0; o < toks.length; o++) {
+      if (!isP(toks[o], '{')) continue;
+      const c = match[o];
+      if (!isP(toks[c + 1], '=')) continue;
+      let wanted = false, rest = false;
+      for (let k = o + 1; k < c; k++) {
+        const t = toks[k];
+        if (isP(t, '...')) rest = true;
+        else if (t.t === 'id' && (t.v === 'location' || t.v === 'top') && (k === o + 1 || isP(toks[k - 1], ','))) wanted = true;
+        if (t.t === 'p' && (t.v === '{' || t.v === '[' || t.v === '(')) k = match[k];
+      }
+      if (!wanted || rest) continue;
+      let end = c + 2;
+      if (!toks[end] || toks[end].t !== 'id') continue;
+      while (isMemberDot(toks[end + 1]) && toks[end + 2] && toks[end + 2].t === 'id') end += 2;
+      const tail = toks[end].v, after = toks[end + 1];
+      if (tail !== 'document' && !WINDOWISH_TAIL.has(tail)) continue;
+      if (after && (after.t === 'tpl' || isP(after, '(') || isP(after, '['))) continue;
+      ins(toks[c + 2].s, '$alloy.win(');
+      ins(toks[end].e, ')');
+    }
+
+    // words that look like an operand but may be followed by an array, not a property access
+    const NOT_OBJECT = new Set(['of', 'get', 'set', 'static', 'async', 'let']);
+    // window['location']  ->  $alloy.ref(window)['location']
+    function computedAccess(i, name) {
+      if (!isP(toks[i - 1], '[') || !isP(toks[i + 1], ']')) return;
+      const dot = isP(toks[i - 2], '?.') ? i - 2 : i - 1;
+      const obj = toks[dot - 1];
+      if (!endsOperand(obj) || (obj.t === 'id' && NOT_OBJECT.has(obj.v))) return;
+      if (isP(obj, ')')) { const b = toks[match[dot - 1] - 1]; if (b && b.t === 'id' && CTRL_KW.has(b.v)) return; }
+      const eo = enclosingOpener(i - 1);
+      if (eo >= 0 && toks[eo].v === '{' && isClassBody(eo)) return;
+      const start = operandStart(dot - 1);
+      if (start < 0 || toks[start].v === 'super') return;
+      if (name === 'top') {
+        const tail = src.slice(toks[start].s, toks[dot - 1].e).replace(/\s+/g, '').split('.').pop();
+        if (!WINDOWISH_TAIL.has(tail)) return;
+      }
+      addRef(dot);
+    }
+
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i];
+      if (t.t === 'str') {
+        const name = src.slice(t.s + 1, t.e - 1);
+        if (name === 'location' || name === 'top') computedAccess(i, name);
+        continue;
+      }
       if (t.t !== 'id') continue;
       const v = t.v;
       if (v !== 'location' && v !== 'top' && v !== 'postMessage' && v !== 'eval') continue;
@@ -363,7 +419,7 @@
           }
         } else if (isFreeRef(i, 'top')) rep(t.s, t.e, '$alloy.top');
       } else if (v === 'postMessage') {
-        if (!isP(next, '(')) continue;
+        if (inWorker || !isP(next, '(')) continue;
         if (member) {
           if (prev.v !== '.') continue;
           const start = operandStart(i - 2);
