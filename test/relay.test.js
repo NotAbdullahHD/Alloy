@@ -29,6 +29,13 @@ test('isPrivateIP', () => {
     assert.equal(isPrivateIP(ip), false, ip);
 });
 
+test('private addresses are refused in every IPv6 spelling', () => {
+  for (const u of ['http://[::1]/', 'http://[::ffff:127.0.0.1]/', 'http://[::ffff:169.254.169.254]/', 'http://[64:ff9b::7f00:1]/', 'http://[2002:7f00:1::]/']) {
+    assert.equal(isPrivateIP(new URL(u).hostname.slice(1, -1)), true, u);
+  }
+  assert.equal(isPrivateIP('2606:4700:4700::1111'), false);
+});
+
 test('relay blocks private destinations by default', async () => {
   const up = await listen((q, s) => s.end('secret'));
   const dy = alloy();

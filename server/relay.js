@@ -23,9 +23,10 @@ function isPrivateIP(ip) {
   }
   if (net.isIPv6(ip)) {
     const l = ip.toLowerCase();
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(l);
-    if (mapped) return isPrivateIP(mapped[1]);
-    return l === '::' || l === '::1' || l.startsWith('fc') || l.startsWith('fd') || /^fe[89ab]/.test(l);
+    // "::..." covers loopback and IPv4-mapped addresses however they are written (URLs turn
+    // ::ffff:127.0.0.1 into ::ffff:7f00:1); 64:ff9b: and 2002: also carry an IPv4 address inside
+    return l.startsWith('::') || l.startsWith('64:ff9b:') || l.startsWith('2002:') ||
+      l.startsWith('fc') || l.startsWith('fd') || /^fe[89ab]/.test(l);
   }
   return true; // unknown format: refuse
 }

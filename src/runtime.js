@@ -193,6 +193,23 @@
     });
   }
 
+  // ---------- URLs the browser reports back ----------
+
+  // These carry the proxy's address unless translated: a router or ad SDK that reads one
+  // sees "/alloy/~/..." on the proxy's host instead of the real site.
+  function realUrlOf(v) {
+    try {
+      const u = new URL(v);
+      if (u.origin !== location.origin) return v;
+      if (isProxied(u)) return unproxy(v);
+      return toReal(u).href;
+    } catch (e) { return v; } // empty or not a URL
+  }
+  for (const [ctor, prop] of [['Response', 'url'], ['Request', 'url'], ['XMLHttpRequest', 'responseURL'],
+    ['HTMLScriptElement', 'src'], ['NavigationHistoryEntry', 'url'], ['NavigationDestination', 'url'], ['PerformanceEntry', 'name']]) {
+    if (window[ctor]) wrapAccessor(window[ctor].prototype, prop, { get(g) { return realUrlOf(g.call(this)); } });
+  }
+
   // ---------- navigation helpers ----------
 
   wrapMethod(window, 'open', (orig) => function open() {
@@ -522,6 +539,10 @@
       try { w[k] = k === 'fetch' ? parentFetch : window[k]; } catch (e) { /* read-only */ }
     }
     try { w.navigator.sendBeacon = navigator.sendBeacon.bind(navigator); } catch (e) { /* read-only */ }
+    // sites borrow "clean" natives from a blank frame: hand them the patched history calls
+    for (const m of ['pushState', 'replaceState']) {
+      try { w.History.prototype[m] = History.prototype[m]; } catch (e) { /* read-only */ }
+    }
 
     // <script src>, <img src>, stylesheets: fetch here, hand the frame a local copy.
     const viaParent = (el, v, apply) => {

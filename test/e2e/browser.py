@@ -229,6 +229,11 @@ try:
               ev("new Promise(ok=>{const w=new Worker('/lw.js');w.onmessage=e=>ok(e.data);w.onerror=e=>ok('error '+e.message)})"), ' '.join([A.split('//')[1]] * 4))
         check('a page reads it through brackets and destructuring',
               ev("new Promise(ok=>{const s=document.createElement('script');s.textContent=\"const {location:l}=window;window.got=[window['location'].host,l.host].join(' ')\";document.body.append(s);ok(window.got)})"), ' '.join([A.split('//')[1]] * 2))
+        check('URLs the browser reports are the real ones',
+              ev("fetch('/w.js').then(r=>{const s=document.createElement('script');s.src='/w.js';return [r.url,new Request('/x').url,s.src,navigation.currentEntry.url].join(' ')})"),
+              ' '.join([A + '/w.js', A + '/x', A + '/w.js', A + '/regress']))
+        check('history borrowed from a blank frame stays in the proxy',
+              ev("(()=>{const f=document.createElement('iframe');document.body.append(f);f.contentWindow.history.replaceState.call(history,null,'','/borrowed');const p=$alloy.realHref();history.replaceState(null,'','/regress');f.remove();return p})()"), A + '/borrowed')
         check('a script with an integrity hash still runs',
               ev("new Promise(ok=>{const s=document.createElement('script');s.integrity='%s';s.src='/sri.js';"
                  "s.onload=()=>ok(window.sriRan);s.onerror=()=>ok('blocked');document.body.append(s)})" % SRI), 'object')
