@@ -7,7 +7,7 @@ import argparse, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-MODES = ['all', 'old', 'no-language', 'no-sec-fetch', 'not-on-page-loads', 'only-same-origin-api']
+MODES = ['all', 'old', 'no-language', 'no-sec-fetch', 'not-on-page-loads', 'only-same-origin-api', 'skip-subresources']
 
 
 def summary(site):
@@ -24,6 +24,10 @@ def summary(site):
         bad.append('HTTP ' + ','.join(codes))
     if any('bulk-route-definitions' in e['text'] for e in p['events']):
         bad.append('route error')
+    if 'Page isn' in p['title']:
+        bad.append('page unavailable')
+    if any(e['kind'] == 'exception' for e in p['events']):
+        bad.append('JS errors')
     return ', '.join(bad) or 'ok'
 
 

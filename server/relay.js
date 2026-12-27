@@ -74,6 +74,7 @@ function trimLabels(headers, mode) {
   if (mode === 'no-language') lang();
   if (mode === 'no-sec-fetch') meta();
   if (mode === 'not-on-page-loads' && headers['sec-fetch-mode'] === 'navigate') meta();
+  if (mode === 'skip-subresources' && headers['sec-fetch-mode'] !== 'navigate' && headers['sec-fetch-dest'] !== 'empty') meta();
   if (mode === 'only-same-origin-api' && !(headers['sec-fetch-dest'] === 'empty' && headers['sec-fetch-site'] === 'same-origin')) meta();
 }
 
