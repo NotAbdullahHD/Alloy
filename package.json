@@ -14,7 +14,7 @@
   "devDependencies": {
     "ws": "^8.23.4"
   },
-  "optionalDependencies": {
+  "dependencies": {
     "@mercuryworkshop/epoxy-tls": "2.1.20-1",
     "@mercuryworkshop/wisp-js": "0.5.4"
   }

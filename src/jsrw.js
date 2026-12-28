@@ -194,6 +194,14 @@
     };
 
     // index of the first token of the member/call chain that ends at token `end`
+    // is toks[i] the ")" closing "if (...)", "for (...)" and the like? Nothing before it
+    // belongs to the expression that follows.
+    function isHeaderClose(i) {
+      if (!isP(toks[i], ')')) return false;
+      const kw = toks[match[i] - 1];
+      return !!kw && kw.t === 'id' && /^(?:if|while|for|with|await)$/.test(kw.v) && !isMemberDot(toks[match[i] - 2]) &&
+        (kw.v !== 'await' || (toks[match[i] - 2] || {}).v === 'for');
+    }
     function operandStart(end) {
       let j = end;
       for (let guard = 0; guard < 10000; guard++) {
@@ -202,7 +210,7 @@
         if (t.t === 'p' && (t.v === ')' || t.v === ']')) {
           const o = match[j];
           if (o < 0) return -1;
-          if (endsOperand(toks[o - 1])) { j = o - 1; continue; }
+          if (endsOperand(toks[o - 1]) && !isHeaderClose(o - 1)) { j = o - 1; continue; }
           return o;
         }
         if (t.t === 'id' || t.t === 'str' || t.t === 'num' || t.t === 're') {

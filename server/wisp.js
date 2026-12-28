@@ -1,7 +1,7 @@
 'use strict';
 /*
  * Wisp mode: the browser does TLS itself (Epoxy, inside the service worker) and this server
- * only moves encrypted bytes over a WebSocket. Both libraries are optional installs.
+ * only moves encrypted bytes over a WebSocket. They are only loaded in this mode.
  * Note their licences: epoxy-tls is AGPL-3.0, wisp-js is LGPL-3.0.
  */
 const fs = require('node:fs');

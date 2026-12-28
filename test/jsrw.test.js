@@ -185,3 +185,12 @@ test('worker code keeps its own postMessage', () => {
 test('renaming location while destructuring does not hide the global one', () => {
   assert.equal(both('const {location: l} = window; location.href').proxied, 'FAKE');
 });
+
+test('a bracketed object after "if (...)" does not swallow the condition', () => {
+  for (const c of ['var r; if (1) (window||0).location; else r = 2; r', 'var r; if (1) [window][0].location; else r = 2; r',
+    'var r; for (var i = 0; i < 1; i++) (window||0).location; r', 'var r; if (0) (window||0).location.x = 1; else r = 3; r']) {
+    assert.doesNotThrow(() => new Function(rewrite(c)), c);
+  }
+  assert.equal(both('var r; if (1) r = (window||0).location.href; else r = 2; r').proxied, 'FAKE');
+  assert.equal(both('var r; if (1) (window||0).location.href; else r = 2; r').proxied, undefined);
+});
