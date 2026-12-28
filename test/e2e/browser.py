@@ -82,8 +82,8 @@ site_a = site(9001, {
       h.headers.get(k) or '-' for k in ('Sec-Fetch-Site', 'Sec-Fetch-Mode', 'Sec-Fetch-Dest'))),
   '/staticframe': page(SHOW + "</script><iframe></iframe><script>frames[0].fetch('/who.js').then(r=>r.text()).then(x=>show(x),()=>show('error'))</script>"),
   # a browser offers brotli encoding, the Node relay does not
-  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if 'br' in (h.headers.get('Accept-Encoding') or '') else 'relayed')),
-  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if 'br' in (h.headers.get('Accept-Encoding') or '') else 'relayed'),
+  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if 'zstd' in (h.headers.get('Accept-Encoding') or '') else 'relayed')),
+  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if 'zstd' in (h.headers.get('Accept-Encoding') or '') else 'relayed'),
   # the consent-manager walk that froze news and game sites (bounded here)
   '/cmp': page(SHOW + "const n=window;let r=n,i=0;for(;r&&i<50;i++){if(r===n.top)break;r=r.parent}show('steps:'+i)</script>"),
   # "top" keeps the rewriter busy; the hash is of the original bytes
@@ -139,8 +139,8 @@ document.body.insertAdjacentHTML('beforeend', `<button id=ob onclick="location.h
 </script>""" % {'B': B}),
 })
 site_b = site(9002, {
-  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if 'br' in (h.headers.get('Accept-Encoding') or '') else 'relayed')),
-  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if 'br' in (h.headers.get('Accept-Encoding') or '') else 'relayed'),
+  '/who.js': lambda h, u: (200, {'Content-Type': 'text/javascript'}, "parent.dep='%s'" % ('DIRECT' if 'zstd' in (h.headers.get('Accept-Encoding') or '') else 'relayed')),
+  '/who': lambda h, u: (200, {'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*'}, 'DIRECT' if 'zstd' in (h.headers.get('Accept-Encoding') or '') else 'relayed'),
   '/': lambda h, u: page('<h1 id=t>Hello from B</h1><a id=back href="%s/">back</a>' % A),
   '/echo-cookie': echo,
   '/redir': (302, {'Location': '/landed', 'Access-Control-Allow-Origin': '*'}, ''),
@@ -283,7 +283,8 @@ try:
 
         go(A + '/staticframe', 'parent.dep'); check('empty frame in the page markup, used by number', 'relayed' in txt(), True)
 
-        if tls_ok:
+        # Epoxy checks certificates itself and rightly refuses the self-signed one used here
+        if tls_ok and os.environ.get('ALLOY_TRANSPORT') != 'wisp':
             print('--- "//" requests from an https page')
             go(TLS + '/', 'secure')
             rel = TLS[len('https:'):]

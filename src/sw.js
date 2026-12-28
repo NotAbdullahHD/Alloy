@@ -2,6 +2,8 @@
 importScripts('codec.js', 'html.js', 'cookies.js', 'jsrw.js', 'httpcache.js');
 
 const BASE = new URL('./', self.location).pathname; // e.g. "/alloy/"
+// set by the server when it runs in Wisp mode; importScripts only works while installing
+if (self.ALLOY_WISP) importScripts(BASE + 'epoxy.js', BASE + 'wisp-transport.js');
 const RELAY = BASE + 'r';
 // Headers the page's own request carries that we replace or recompute.
 const SKIP_REQ_HEADERS = new Set([
@@ -285,7 +287,9 @@ async function viaRelay(e, target, ctxHref) {
   }
 
   if (!res) {
-    res = await relayFetch(req, target, headers, body);
+    res = self.ALLOY_WISP
+      ? await wispFetch(BASE, req.method, target, headers, body)
+      : await relayFetch(req, target, headers, body);
     if (res.error) return res.error;
     const now = Date.now();
     if (stale && res.status === 304) {

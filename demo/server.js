@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { alloy } = require('../server/alloy');
 
-const dy = alloy({ allowPrivate: process.env.ALLOY_ALLOW_PRIVATE === '1' });
+const dy = alloy({ allowPrivate: process.env.ALLOY_ALLOW_PRIVATE === '1', transport: process.env.ALLOY_TRANSPORT });
 const port = Number(process.env.PORT) || 8080;
 
 const server = http.createServer((req, res) => {

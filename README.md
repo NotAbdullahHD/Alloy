@@ -16,6 +16,17 @@ python3 test/e2e/compat.py    # stage 6: real sites, direct vs proxied; report i
 
 Use `ALLOY_ALLOW_PRIVATE=1 npm run demo` to let it reach localhost/LAN (off by default so the relay can't be pointed at your internal network).
 
+## Wisp mode (browser-side TLS)
+
+```
+npm install
+ALLOY_TRANSPORT=wisp npm run demo
+```
+
+In PowerShell: `$env:ALLOY_TRANSPORT='wisp'; npm run demo`
+
+Epoxy makes HTTP requests from inside the service worker and the server only forwards encrypted bytes. Sites still see the server's IP. `new WebSocket()` from pages still goes through the server's pass-through, so that traffic is not end to end yet. `filter` cannot be used in this mode. The optional libraries have their own licences (epoxy-tls: AGPL-3.0, wisp-js: LGPL-3.0); check them before hosting.
+
 ## Use it
 
 ```js
